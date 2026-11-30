@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<title>{{ d.branding.report_title or "Software Quality Assessment" }} - {{ d.project.name }}</title>
+<style>
+:root{--accent: {{ d.branding.primary_color|e }};--fg:#1b2430;--muted:#5b6778;--line:#dfe4ec;--bg:#fff;--soft:#f5f7fb}
+@media (prefers-color-scheme: dark){:root{--fg:#e6ebf2;--muted:#9aa7b8;--line:#2c3542;--bg:#11161d;--soft:#18202a}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--fg);background:var(--bg)}
+main{max-width:1100px;margin:0 auto;padding:32px 20px}h1{margin:0 0 4px;font-size:28px}h2{margin:32px 0 10px;font-size:19px;border-bottom:2px solid var(--accent);padding-bottom:4px}
+.muted{color:var(--muted)}table{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0}th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--soft)}.chips span{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin:2px;font-size:12px}
+.sev-Critical{color:#c92a2a;font-weight:700}.sev-High{color:#e8590c;font-weight:700}.sev-Medium{color:#b08800;font-weight:600}.sev-Low{color:#2f9e44}.sev-Informational{color:var(--muted)}
+.card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:10px 0;background:var(--soft)}td{overflow-wrap:anywhere}
+</style></head><body><main>
+<p class="muted">{{ d.organization }} &middot; generated {{ d.generated_at }} UTC{% if d.run %} &middot; run #{{ d.run.id }} ({{ d.run.status }}){% endif %}</p>
+<h1>{{ d.branding.report_title or "Software Quality Assessment" }}</h1>
+<p><strong>{{ d.project.name }}</strong> &mdash; {{ d.scope.start_url }}</p>
+
+<h2>Executive summary</h2>
+<p>{{ d.executive_summary or "No summary available." }}</p>
+{% if d.summary_source %}<p class="muted">Summary source: {{ d.summary_source }}</p>{% endif %}
+<div class="chips">{% for k, v in d.defects_by_severity.items() %}<span class="sev-{{ k }}">{{ k }}: {{ v }}</span>{% endfor %}
+{% for k, v in d.execution_counts.items() %}<span>{{ k }}: {{ v }}</span>{% endfor %}</div>
+
+<h2>Scope &amp; environment</h2>
+<table><tr><th>Start URL</th><td>{{ d.scope.start_url }}</td></tr><tr><th>Authorized origins</th><td>{{ (d.scope.allowed_origins or [])|join(", ") }}</td></tr>
+<tr><th>Mode</th><td>{{ d.scope.mode }}</td></tr><tr><th>Limits</th><td>max pages {{ d.scope.max_pages }}, max depth {{ d.scope.max_depth }}</td></tr>
+<tr><th>Browsers</th><td>{{ (d.environment.browsers or [])|join(", ") }}</td></tr><tr><th>Viewports</th><td>{{ (d.environment.viewports or [])|join(", ") }}</td></tr></table>
+
+<h2>Methodology</h2><ul>{% for m in d.methodology %}<li>{{ m }}</li>{% endfor %}</ul>
+{% if d.technical_summary %}<h2>Technical summary</h2><p>{{ d.technical_summary }}</p>{% endif %}
+{% if d.regression %}<h2>Regression</h2><p>{{ d.regression.narrative }}</p>
+<table><tr><th>New</th><th>No longer observed</th><th>Recurring</th><th>Visual changes</th></tr>
+<tr><td>{{ d.regression.counts.new }}</td><td>{{ d.regression.counts.resolved }}</td><td>{{ d.regression.counts.recurring }}</td><td>{{ d.regression.counts.visual_changed }}</td></tr></table>{% endif %}
+
+<h2>Unique defect register ({{ d.defects|length }})</h2>
+<table><tr><th>Key</th><th>Severity</th><th>Title</th><th>Category</th><th>Occurrences</th><th>Status</th></tr>
+{% for x in d.defects %}<tr><td>{{ x.key }}</td><td class="sev-{{ x.severity }}">{{ x.severity }}</td><td>{{ x.title }}</td><td>{{ x.category }}</td><td>{{ x.occurrences }}</td><td>{{ x.status }}</td></tr>{% endfor %}</table>
+{% if d.template != "executive" %}
+<h2>Defect details</h2>
+{% for x in d.defects if x.severity in ["Critical", "High", "Medium"] %}<div class="card"><strong>{{ x.key }} <span class="sev-{{ x.severity }}">[{{ x.severity }}]</span> {{ x.title }}</strong>
+<p>{{ x.description }}</p><p class="muted">Pages: {{ x.pages[:5]|join(", ") }} &middot; {{ x.browsers|join(", ") }} &middot; {{ x.viewports|join(", ") }}</p>
+<p class="muted">Severity rationale: {{ x.severity_rule }}</p>{% if x.recommendation %}<p>Recommendation ({{ x.possible_cause_source or "rule" }}; suggestion): {{ x.recommendation }}</p>{% endif %}</div>{% endfor %}
+{% if d.executions %}<h2>Functional test results</h2><table><tr><th>Case</th><th>Title</th><th>Status</th><th>Browser / viewport</th><th>Reason</th></tr>
+{% for e in d.executions %}<tr><td>{{ e.case }}</td><td>{{ e.title }}</td><td>{{ e.status }}</td><td>{{ e.browser }} {{ e.viewport }}</td><td>{{ e.reason }}</td></tr>{% endfor %}</table>{% endif %}
+{% if d.accessibility %}<h2>Accessibility (automated)</h2><p class="muted">axe-core covers a subset of WCAG 2.2 and does not certify compliance.</p>
+<table><tr><th>Page</th><th>Viewport</th><th>Violation nodes</th><th>Needs review</th><th>Passes</th></tr>{% for a in d.accessibility %}<tr><td>{{ a.page }}</td><td>{{ a.viewport }}</td><td>{{ a.violations }}</td><td>{{ a.incomplete }}</td><td>{{ a.passes }}</td></tr>{% endfor %}</table>{% endif %}
+{% if d.performance %}<h2>Performance (lab)</h2><table><tr><th>Page</th><th>Source</th><th>LCP ms</th><th>CLS</th><th>FCP ms</th><th>TBT ms</th><th>Requests</th></tr>
+{% for p in d.performance %}<tr><td>{{ p.page }}</td><td>{{ p.source }}</td>{% for k in ["lcp_ms","cls","fcp_ms","tbt_ms","request_count"] %}<td>{{ "n/a" if p.metrics[k] is none else p.metrics[k] }}</td>{% endfor %}</tr>{% endfor %}</table>{% endif %}
+{% endif %}
+<h2>Recommendations</h2><ul>{% for r in d.recommendations %}<li>{{ r }}</li>{% else %}<li>None recorded.</li>{% endfor %}</ul>
+<h2>Coverage &amp; limitations</h2><p>Pages crawled: {{ d.coverage.pages_crawled }} of {{ d.coverage.pages_discovered }} discovered &middot; test cases {{ d.coverage.cases_total }} &middot; executed {{ d.coverage.executed }}</p>
+<ul>{% for l in d.limitations %}<li>{{ l }}</li>{% endfor %}</ul>
+<p class="muted">Generated by TestPilot AI. AI-suggested causes are not confirmed facts.</p>
+</main></body></html>
