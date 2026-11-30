@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+frontend/dist/
+storage/
+!storage/.gitkeep
+*.db
+*.db-journal
+.env
+tools/node_modules/
+test-results/
+playwright-report/
+.coverage
