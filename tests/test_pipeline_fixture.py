@@ -63,7 +63,7 @@ def test_discovery_respects_scope_and_skips_state_changing(first_run):
     from fixtures.demo_site.server import FixtureHandler
     hits = FixtureHandler.hits
     assert ("GET", "/logout") not in hits and ("GET", "/account/delete") not in hits
-    assert not [h for h in hits if h[0] == "POST"], "read-only mode must never send POST"
+    assert not [h for h in hits if h[0] == "POST" and h[1] != "/hook"], "read-only mode must never send POST (/hook is the webhook integration test)"
 
 
 def test_missing_js_deduplicated_across_pages_and_viewports(first_run):

@@ -18,7 +18,8 @@ FIXTURE = FixtureServer(0).start()
 
 os.environ["TESTPILOT_ENV"] = "test"
 os.environ["TESTPILOT_STORAGE_DIR"] = str(_TMP / "storage")
-os.environ["TESTPILOT_DATABASE_URL"] = f"sqlite:///{(_TMP / 'test.db').as_posix()}"
+# Optional: run the suite against PostgreSQL with TESTPILOT_TEST_DATABASE_URL=postgresql+psycopg://...
+os.environ["TESTPILOT_DATABASE_URL"] = os.environ.get("TESTPILOT_TEST_DATABASE_URL") or f"sqlite:///{(_TMP / 'test.db').as_posix()}"
 os.environ["TESTPILOT_INTERNAL_ALLOWLIST"] = f"127.0.0.1:{FIXTURE.port}"
 os.environ["TESTPILOT_SCHEDULER_ENABLED"] = "false"
 os.environ["TESTPILOT_ALLOW_REGISTRATION"] = "true"

@@ -1,0 +1,62 @@
+# TestPilot AI - production-style stack: PostgreSQL + API + separate worker (+ optional demo fixture).
+#   copy .env.example to .env and set TESTPILOT_SECRET_KEY and POSTGRES_PASSWORD first
+#   docker compose up -d --build                 # app on http://127.0.0.1:8090
+#   docker compose --profile demo up -d --build  # also starts the intentional-defect demo site (demo-site:8765 inside the network)
+name: testpilot
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: testpilot
+      POSTGRES_USER: testpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testpilot -d testpilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    build: .
+    image: testpilot-ai:latest
+    depends_on: { db: { condition: service_healthy } }
+    environment: &env
+      TESTPILOT_DATABASE_URL: postgresql+psycopg://testpilot:${POSTGRES_PASSWORD}@db:5432/testpilot
+      TESTPILOT_SECRET_KEY: ${TESTPILOT_SECRET_KEY:?set TESTPILOT_SECRET_KEY in .env}
+      TESTPILOT_WORKER_MODE: external
+      TESTPILOT_SCHEDULER_ENABLED: "false"
+      TESTPILOT_ALLOW_REGISTRATION: ${TESTPILOT_ALLOW_REGISTRATION:-false}
+      TESTPILOT_COOKIE_SECURE: ${TESTPILOT_COOKIE_SECURE:-false}
+      TESTPILOT_INTERNAL_ALLOWLIST: ${TESTPILOT_INTERNAL_ALLOWLIST:-demo-site:8765}
+      TESTPILOT_OLLAMA_BASE_URL: ${TESTPILOT_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [evidence:/data]
+    ports: ["127.0.0.1:8090:8090"]
+    restart: unless-stopped
+
+  worker:
+    image: testpilot-ai:latest
+    depends_on: { app: { condition: service_healthy } }
+    environment:
+      <<: *env
+      TESTPILOT_SCHEDULER_ENABLED: "true"
+    command: ["python", "-m", "app.workers.runner"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: [evidence:/data]
+    shm_size: "1gb"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import os; os.kill(1, 0)\""]
+      interval: 30s
+    restart: unless-stopped
+
+  demo-site:
+    profiles: ["demo"]
+    image: testpilot-ai:latest
+    command: ["python", "-c", "import fixtures.demo_site.server as s, sys; sys.argv=['s','--port','8765','--host','0.0.0.0']; s.main()"]
+    environment: { PYTHONUNBUFFERED: "1" }
+
+volumes:
+  pgdata:
+  evidence:

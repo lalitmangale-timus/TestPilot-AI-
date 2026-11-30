@@ -1,3 +1,19 @@
-fastapi
-uvicorn
-playwright
+# Runtime (pinned versions verified on Python 3.12, Windows 11)
+fastapi==0.165.0
+uvicorn==0.55.0
+playwright==1.65.2
+pydantic==2.14.4
+pydantic-settings==2.16.3
+SQLAlchemy==2.1.9
+alembic==1.20.1
+httpx==0.29.0
+cryptography==50.0.2
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+openpyxl==3.1.5
+reportlab==5.1.2
+Jinja2==3.1.6
+python-multipart==0.0.34
+tzdata==2026.6
+psycopg[binary]==3.3.9

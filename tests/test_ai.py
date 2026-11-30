@@ -231,3 +231,33 @@ def test_real_ollama_agents_on_fixture(fixture_site):
         for c in db.scalars(select(TestCase).where(TestCase.project_id == pid, TestCase.source == "ai")):
             assert c.review_status == "requires_review" and c.expectation_basis == "inferred"
         print("REAL OLLAMA:", [(a.agent, a.status, a.model, a.latency_ms, a.tokens_in, a.tokens_out, len(a.validation_errors)) for a in ars])
+
+
+@pytest.mark.ollama
+@pytest.mark.browser
+def test_real_ollama_vision_agent(fixture_site):
+    d = asyncio.run(discover_ollama())
+    vision = next((m["name"] for m in d.get("models", []) if m.get("vision")), None)
+    if not vision:
+        pytest.skip("No local vision-capable Ollama model")
+    base = fixture_site.base_url
+    t = make_tenant()
+    pid = make_project(t["org_id"], t["user_id"], base)
+    with session_scope() as db:
+        prov = AIProvider(org_id=t["org_id"], name="local-vision", kind="ollama", base_url="http://127.0.0.1:11434", model=vision,
+                          vision_model=vision, timeout_s=300, max_tokens=800, retries=1, agents_enabled={})
+        db.add(prov)
+        db.flush()
+        cfg = AssessmentConfig(start_url=base + "/features", max_pages=1, max_depth=0, use_sitemap=False,
+                               categories=["responsive", "ai_analysis"], viewports=[{"name": "Mobile 390", "width": 390, "height": 844, "is_mobile": True, "has_touch": True}],
+                               ai={"provider_id": prov.id, "agents": [], "vision": True, "max_vision_images": 1, "max_ai_cases": 0})
+        rid = create_run(db, db.get(Project, pid), cfg, user_id=t["user_id"]).id
+    asyncio.run(run_pipeline(rid))
+    with session_scope() as db:
+        assert db.get(Run, rid).status == "completed"
+        v = db.scalars(select(AgentRun).where(AgentRun.run_id == rid, AgentRun.agent == "vision")).all()
+        assert v and v[0].status in ("succeeded", "failed_fallback"), [(a.status, a.error) for a in v]
+        from app.models import Finding
+        for f in db.scalars(select(Finding).where(Finding.project_id == pid, Finding.category == "ai_suspected_visual")):
+            assert f.source == "ai_suspected" and f.confidence <= 0.6
+        print("VISION:", [(a.status, a.model, a.latency_ms, a.output) for a in v])

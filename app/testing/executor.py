@@ -90,11 +90,16 @@ def deterministic_heal_candidates(loc: A.Locator, description: str) -> list[A.Lo
     if m:
         names.append(m.group(1))
     out: list[A.Locator] = []
+    desc = (description or "").lower()
+    roles = ["button", "link", "tab", "menuitem", "checkbox", "radio"]
+    hinted = [r for r in roles if re.search(rf"{r}", desc)]
+    order = hinted + [r for r in roles[:4] if r not in hinted]
     for n in names:
-        for role in ("button", "link", "tab", "menuitem"):
-            out.append(A.Locator(strategy="role", value=role, name=n))
-        out.append(A.Locator(strategy="text", value=n))
-        out.append(A.Locator(strategy="label", value=n))
+        # exact names only: a fuzzy match could silently target a different element
+        for role in order:
+            out.append(A.Locator(strategy="role", value=role, name=n, exact=True))
+        out.append(A.Locator(strategy="text", value=n, exact=True))
+        out.append(A.Locator(strategy="label", value=n, exact=True))
     if loc.strategy == "css":
         idm = re.match(r"^#([A-Za-z][\w-]*)$", loc.value)
         if idm:

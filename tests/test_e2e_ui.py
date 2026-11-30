@@ -43,26 +43,37 @@ def server():
     env = dict(os.environ, TESTPILOT_ENV="development", TESTPILOT_STORAGE_DIR=str(tmp), TESTPILOT_DATABASE_URL=f"sqlite:///{(tmp / 'e2e.db').as_posix()}",
                TESTPILOT_INTERNAL_ALLOWLIST=f"127.0.0.1:{fx.port}", TESTPILOT_ALLOW_REGISTRATION="true", TESTPILOT_SCHEDULER_ENABLED="false")
     OUT.mkdir(parents=True, exist_ok=True)
-    log = open(OUT / "server.log", "wb")
-    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)], cwd=ROOT, env=env,
-                            stdout=log, stderr=subprocess.STDOUT)
+    log = open(OUT / "server.log", "ab")
     base = f"http://127.0.0.1:{port}"
-    for _ in range(80):
-        try:
-            if httpx.get(base + "/ready", timeout=1).status_code == 200:
-                break
-        except httpx.HTTPError:
-            pass
-        time.sleep(0.25)
-    else:
-        proc.kill()
+    state = {}
+
+    def start():
+        state["proc"] = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+                                         cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+        for _ in range(80):
+            try:
+                if httpx.get(base + "/ready", timeout=1).status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.25)
+        state["proc"].kill()
         raise RuntimeError("server did not start; see test-results/e2e/server.log")
-    yield {"base": base, "fixture": fx, "proc": proc}
-    proc.terminate()
-    try:
-        proc.wait(10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+
+    def stop():
+        state["proc"].terminate()
+        try:
+            state["proc"].wait(15)
+        except subprocess.TimeoutExpired:
+            state["proc"].kill()
+
+    def restart():
+        stop()
+        start()
+
+    start()
+    yield {"base": base, "fixture": fx, "restart": restart}
+    stop()
     log.close()
     fx.stop()
 
@@ -160,3 +171,19 @@ def test_full_ui_flow(server):
         browser.close()
     real_errors = [e for e in errors if "favicon" not in e and "401" not in e]
     assert not real_errors, real_errors[:10]
+
+
+def test_results_persist_across_server_restart(server):
+    base = server["base"]
+    c = httpx.Client(base_url=base)
+    assert c.post("/api/v1/auth/login", json={"email": "e2e@example.test", "password": "E2ePassword123"}).status_code == 200
+    before = c.get("/api/v1/runs").json()
+    findings_before = c.get("/api/v1/findings?page_size=1").json()["total"]
+    assert before["total"] >= 1 and findings_before > 0
+    server["restart"]()
+    after = c.get("/api/v1/runs").json()  # same session cookie: sessions are persisted server-side
+    assert after["total"] == before["total"]
+    assert after["items"][0]["status"] == before["items"][0]["status"] == "completed"
+    assert c.get("/api/v1/findings?page_size=1").json()["total"] == findings_before
+    ev = c.get(f"/api/v1/runs/{after['items'][0]['id']}/evidence?kind=screenshot").json()["items"]
+    assert ev and c.get(ev[0]["url"]).status_code == 200
