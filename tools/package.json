@@ -1,0 +1,9 @@
+{
+  "name": "testpilot-tools",
+  "private": true,
+  "description": "Node-based QA engines used by the TestPilot backend (axe-core, Lighthouse)",
+  "dependencies": {
+    "axe-core": "^4.14.1",
+    "lighthouse": "^13.6.0"
+  }
+}

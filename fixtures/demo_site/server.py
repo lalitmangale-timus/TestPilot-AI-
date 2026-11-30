@@ -54,14 +54,19 @@ footer{padding:24px 16px;color:#555;border-top:1px solid #ddd;margin-top:40px}
 """
 
 
-def layout(title: str, body: str, *, missing_js: bool = True, extra_head: str = "") -> str:
+def clean_nav() -> str:
+    return ('<header><nav aria-label="Main"><ul class="menu"><li><a href="/">Home</a></li>'
+            '<li><a href="/about">About</a></li><li><a href="/healthy">Healthy</a></li></ul></nav></header>')
+
+
+def layout(title: str, body: str, *, missing_js: bool = True, extra_head: str = "", nav_html: str | None = None) -> str:
     script = '<script src="/assets/missing.js"></script>' if missing_js else ""
     return (
         f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width,initial-scale=1">'
         f'<meta name="description" content="{title} page of the TestPilot demo fixture">'
         f"<title>{title} - Demo Store</title><style>{BASE_CSS}</style>{extra_head}{script}</head>"
-        f"<body>{nav()}<main>{body}</main><footer>Demo fixture &middot; &copy; 2026 Demo Store</footer></body></html>"
+        f"<body>{nav_html if nav_html is not None else nav()}<main>{body}</main><footer>Demo fixture &middot; &copy; 2026 Demo Store</footer></body></html>"
     )
 
 
@@ -140,7 +145,7 @@ def page_contact() -> str:
 <form id="contact-form" method="post" action="/contact/submit" novalidate>
  <label for="name">Name</label><input id="name" name="name" required minlength="2" maxlength="50">
  <label for="email">Email</label><input id="email" name="email" type="email" required>
- <input id="phone" name="phone" type="tel" placeholder="Phone">
+ <input id="phone" name="phone" type="tel">
  <label for="message">Message</label><textarea id="message" name="message" required maxlength="500"></textarea>
  <button type="submit">Send message</button>
 </form>
@@ -152,7 +157,8 @@ def page_contact() -> str:
 def page_healthy() -> str:
     return layout("Healthy", '<h1>Healthy page</h1><div class="card"><p>This page intentionally has no known defects.</p>'
                   '<img src="/assets/logo.svg" alt="Demo logo" width="120" height="40">'
-                  '<label for="h-search">Search</label><input id="h-search" type="search"></div>', missing_js=False)
+                  '<label for="h-search">Search</label><input id="h-search" type="search"></div>', missing_js=False,
+                  nav_html=clean_nav())
 
 
 def page_hidden() -> str:
