@@ -56,6 +56,9 @@ services:
     image: testpilot-ai:latest
     command: ["python", "-c", "import fixtures.demo_site.server as s, sys; sys.argv=['s','--port','8765','--host','0.0.0.0']; s.main()"]
     environment: { PYTHONUNBUFFERED: "1" }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/healthy', timeout=3)"]
+      interval: 15s
 
 volumes:
   pgdata:
