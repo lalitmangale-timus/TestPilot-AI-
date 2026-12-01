@@ -85,6 +85,9 @@ class AssessmentConfig(BaseModel):
     concurrency: int = Field(default=2, ge=1, le=6)
     page_timeout_ms: int = Field(default=20000, ge=3000, le=90000)
     use_sitemap: bool = True
+    # Extra pages to check (custom-URL scope). Each must be inside an authorized origin;
+    # they are crawled at depth 0 and never widen the allowed origins.
+    seed_urls: list[str] = Field(default_factory=list, max_length=50)
     browsers: list[Literal["chromium", "firefox", "webkit"]] = Field(default_factory=lambda: ["chromium"], min_length=1)
     viewports: list[Viewport] = Field(default_factory=default_viewports, min_length=1, max_length=8)
     categories: list[Literal["functional", "responsive", "visual", "accessibility", "performance", "ai_analysis"]] = \
@@ -139,6 +142,19 @@ class AssessmentConfig(BaseModel):
             if oo not in cleaned:
                 cleaned.append(oo)
         self.allowed_origins = cleaned
+        seeds = []
+        for u in self.seed_urls:
+            u = (u or "").strip()
+            if not u:
+                continue
+            ok, reason = validate_url_syntax(u)
+            if not ok:
+                raise ValueError(f"Custom URL {u!r} invalid: {reason}")
+            if origin_of(u) not in cleaned:
+                raise ValueError(f"Custom URL {u!r} is outside the selected scope ({', '.join(cleaned)}).")
+            if u not in seeds:
+                seeds.append(u)
+        self.seed_urls = seeds
         if self.mode != "staging" and self.approve_state_changing:
             raise ValueError("State-changing actions can only be approved in staging mode.")
         names = [v.name for v in self.viewports]

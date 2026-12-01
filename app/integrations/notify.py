@@ -17,7 +17,7 @@ NOTIFY_KINDS = {"slack", "teams", "email", "webhook"}
 async def notify_run_finished(run_id: int) -> int:
     with session_scope() as db:
         run = db.get(Run, run_id)
-        if not run or run.status not in ("completed", "failed"):
+        if not run or run.status not in ("completed", "partial", "failed"):
             return 0
         new = int((run.counts or {}).get("new_defects") or 0)
         if run.trigger == "schedule" and run.schedule_id:

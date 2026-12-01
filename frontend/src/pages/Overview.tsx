@@ -1,5 +1,5 @@
-import { Bot, Bug, FileStack, FolderKanban, Layers, PlusCircle } from "lucide-react";
-import { Link } from "react-router-dom";
+import { BarChart3, Bot, Bug, FileStack, FolderKanban, Layers, PlayCircle, Rocket } from "lucide-react";
+import { Link, Navigate } from "react-router-dom";
 import { CategoryBars, StackedProportion, TrendLines } from "../components/charts";
 import { Button, Card, EmptyState, ErrorBox, Loading, PageHeader, RunStatus, Stat, Table, Td, severityColor, testStatusColor } from "../components/ui";
 import { useApp } from "../lib/app-state";
@@ -22,17 +22,7 @@ export default function Overview() {
   const { projectId, projects } = useApp();
   const scope = projectId;
   const d = useApi<Dash>(`dashboard${scope ? `?project_id=${scope}` : ""}`, [scope]);
-  if (!projects.length) {
-    return (
-      <>
-        <PageHeader title="Overview" />
-        <EmptyState title="Welcome to TestPilot AI" icon={<FolderKanban className="size-6" aria-hidden />}
-          action={<Link to="/projects"><Button variant="primary" icon={<PlusCircle className="size-4" />}>Create your first project</Button></Link>}>
-          Create a project, authorize the website you are allowed to test, then launch an assessment. The dashboard only shows measured data.
-        </EmptyState>
-      </>
-    );
-  }
+  if (!projects.length) return <Navigate to="/onboarding" replace />;
   if (d.loading && !d.data) return <Loading />;
   if (d.error) return <ErrorBox error={d.error} onRetry={d.reload} />;
   const x = d.data!;
@@ -46,10 +36,17 @@ export default function Overview() {
   return (
     <>
       <PageHeader title="Overview" description="Measured results for the selected project. Counts show their denominators; unavailable data is labelled, never estimated."
-        actions={<Link to="/assessments/new"><Button variant="primary" icon={<PlusCircle className="size-4" />}>New assessment</Button></Link>} />
+        actions={<Link to="/scan/new"><Button variant="primary" icon={<Rocket className="size-4" />}>Start scan</Button></Link>} />
+      {x.recent_runs[0] && (() => { const lr = x.recent_runs[0]; const live = ["queued", "running"].includes(lr.status); return (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm">
+          <span className="font-medium">Latest scan #{lr.id}</span><RunStatus status={lr.outcome || lr.status} />
+          <span className="max-w-[40ch] truncate text-[var(--muted)]">{lr.start_url}</span>
+          <span className="text-xs text-[var(--muted)]">{lr.counts.pages_crawled ?? 0} pages checked · {lr.counts.unique_defects ?? "-"} issues</span>
+          <Link className="ml-auto" to={live ? `/live?run=${lr.id}` : `/results?run=${lr.id}`}><Button size="sm" icon={live ? <PlayCircle className="size-4" /> : <BarChart3 className="size-4" />}>{live ? "Watch live" : "View results"}</Button></Link>
+        </div>); })()}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
         <Stat label="Projects" value={x.projects} icon={<FolderKanban className="size-4" />} />
-        <Stat label="Assessments" value={x.assessments} sub={`${x.runs_by_status.completed || 0} completed`} icon={<Layers className="size-4" />} />
+        <Stat label="Scans" value={x.assessments} sub={`${x.runs_by_status.completed || 0} complete · ${x.runs_by_status.partial || 0} partial`} icon={<Layers className="size-4" />} />
         <Stat label="Pages discovered" value={x.pages_discovered_total} sub="across all runs" />
         <Stat label="Test cases" value={casesTotal} sub={`${x.cases_by_source.ai || 0} AI · ${x.cases_by_source.deterministic || 0} rule · ${x.cases_by_source.manual || 0} manual`} icon={<FileStack className="size-4" />} />
         <Stat label="Open defects" value={x.unique_open} sub={`of ${x.findings_total} unique · ${x.resolved} resolved`} icon={<Bug className="size-4" />} />
@@ -89,8 +86,8 @@ export default function Overview() {
           <Table head={["Run", "Project", "Status", "Stage", "Start URL", "Pages", "Defects", "Started"]}>
             {x.recent_runs.map((r) => (
               <tr key={r.id}>
-                <Td><Link className="text-[var(--accent)] underline" to={`/live?run=${r.id}`}>#{r.id}</Link></Td>
-                <Td>{r.project_name}</Td><Td><RunStatus status={r.status} /></Td><Td>{r.stage}</Td>
+                <Td><Link className="text-[var(--accent)] underline" to={["queued", "running"].includes(r.status) ? `/live?run=${r.id}` : `/results?run=${r.id}`}>#{r.id}</Link></Td>
+                <Td>{r.project_name}</Td><Td><RunStatus status={r.outcome || r.status} /></Td><Td>{r.stage}</Td>
                 <Td className="max-w-64 truncate" title={r.start_url}>{r.start_url}</Td>
                 <Td className="tabular-nums">{r.counts.pages_crawled ?? "-"}</Td><Td className="tabular-nums">{r.counts.unique_defects ?? "-"}</Td>
                 <Td>{fmtDate(r.started_at || r.created_at)}</Td>

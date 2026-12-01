@@ -1,6 +1,7 @@
 import { Plug, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, Checkbox, EmptyState, ErrorBox, Field, Input, Loading, Modal, Notice, PageHeader, Select, Table, Tabs, Td, useToast } from "../components/ui";
+import { AgentCards } from "../components/AgentCards";
 import { api } from "../lib/api";
 import { useApp } from "../lib/app-state";
 import { fmtDate, fmtMs } from "../lib/format";
@@ -87,7 +88,8 @@ export default function Agents() {
             {models && <div className="mt-3"><b className="text-sm">Available models</b><div className="mt-1 flex flex-wrap gap-2">{models.map((m) => <Badge key={m.name}>{m.name}{m.vision ? " · vision" : ""}</Badge>)}</div></div>}
           </Card>
           <Card title="Agents">
-            <Table head={["Agent", "Responsibility"]}>{AGENT_DOCS.map(([a, d]) => <tr key={a}><Td className="font-medium">{a.replace("_", " ")}</Td><Td>{d}</Td></tr>)}</Table>
+            <AgentCards canManage={admin} />
+            <div className="mt-4" />
             <Notice>Safety: website content is wrapped as untrusted data and redacted (emails, tokens, credentials). Agents cannot run code, choose network destinations or touch files; generated steps go through the same allowlist and policy gate as manual cases.</Notice>
           </Card>
         </div>

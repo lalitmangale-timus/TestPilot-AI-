@@ -131,6 +131,7 @@ class AgentContext:
     emit: Callable[[str, str, dict], Any] | None = None
     transport: Any = None
     log: list[dict] = field(default_factory=list)
+    paused: set[str] = field(default_factory=set)  # paused by an administrator (Agents page)
 
     def provider(self) -> Provider | None:
         return make_provider(self.provider_cfg, self.transport) if self.provider_cfg else None
@@ -188,6 +189,8 @@ async def invoke(ctx: AgentContext, agent: str, instruction: str, payload: Any, 
     reason = None
     if prov is None:
         reason = "No AI provider configured for this run"
+    elif agent in ctx.paused:
+        reason = f"Agent '{agent}' is paused by an administrator"
     elif agent not in ctx.enabled:
         reason = f"Agent '{agent}' is disabled for this run"
     elif ctx.calls >= ctx.max_calls:

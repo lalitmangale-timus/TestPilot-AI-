@@ -292,6 +292,7 @@ class TestExecution(Base):
     step_results: Mapped[list] = mapped_column(JSON, default=list)
     evidence_ids: Mapped[list] = mapped_column(JSON, default=list)
     healing: Mapped[list] = mapped_column(JSON, default=list)  # self-healing audit entries
+    failure_kind: Mapped[str | None] = mapped_column(String(20), nullable=True)  # defect|automation|infrastructure
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

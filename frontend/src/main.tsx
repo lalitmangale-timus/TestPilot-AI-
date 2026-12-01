@@ -1,6 +1,6 @@
 import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Loading, ToastProvider } from "./components/ui";
 import "./index.css";
 import AppLayout from "./layouts/AppLayout";
@@ -27,6 +27,14 @@ const Reports = lazy(() => import("./pages/Reports"));
 const Integrations = lazy(() => import("./pages/Integrations"));
 const Users = lazy(() => import("./pages/Users"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const Onboarding = lazy(() => import("./pages/Onboarding"));
+const Results = lazy(() => import("./pages/Results"));
+
+/** Redirect an old bookmark to its new route, keeping the query string (e.g. ?run=12). */
+function Alias({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate to={to + search} replace />;
+}
 
 function Root() {
   const { me, loading } = useApp();
@@ -37,7 +45,11 @@ function Root() {
       <Routes>
         <Route element={<AppLayout />}>
           <Route index element={<Overview />} />
-          <Route path="assessments/new" element={<NewAssessment />} />
+          <Route path="onboarding" element={<Onboarding />} />
+          <Route path="scan/new" element={<NewAssessment />} />
+          <Route path="assessments/new" element={<Alias to="/scan/new" />} />
+          <Route path="results" element={<Results />} />
+          <Route path="issues" element={<Defects />} />
           <Route path="projects" element={<Projects />} />
           <Route path="discovery" element={<Discovery />} />
           <Route path="plans" element={<TestPlans />} />
@@ -48,7 +60,7 @@ function Root() {
           <Route path="visual" element={<Visual />} />
           <Route path="accessibility" element={<AccessibilityPage />} />
           <Route path="performance" element={<PerformancePage />} />
-          <Route path="defects" element={<Defects />} />
+          <Route path="defects" element={<Alias to="/issues" />} />
           <Route path="agents" element={<Agents />} />
           <Route path="regression" element={<Regression />} />
           <Route path="history" element={<History />} />

@@ -29,6 +29,12 @@ def _clean(text: str, n: int = 60) -> str:
     return re.sub(r"\s+", " ", text or "").strip()[:n]
 
 
+def _locator_name(el: dict) -> str:
+    """Full accessible name for role locators. Display text is truncated for titles, but
+    locators must use the complete name or an exact match can never succeed."""
+    return _clean(el.get("name") or el.get("text"), 300)
+
+
 def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: int = 80) -> tuple[list[dict], list[dict]]:
     allowed = set(cfg.allowed_origins)
     cases: list[dict] = []
@@ -68,6 +74,7 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
         for l in links:
             href = l.get("href") or ""
             text = _clean(l.get("text"))
+            lname = _locator_name(l)
             if not href.startswith(("http://", "https://")) or not text or not in_scope(href, allowed):
                 continue
             n = normalize_url(href)
@@ -75,7 +82,7 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
                 continue
             seen_links.add(n)
             reason = is_state_changing_url(href)
-            step_click = {"action": "click", "locator": {"strategy": "role", "value": "link", "name": text, "exact": True},
+            step_click = {"action": "click", "locator": {"strategy": "role", "value": "link", "name": lname[:200], "exact": len(lname) <= 200},
                           "description": f"Click link '{text}'"}
             if reason:
                 add({"title": f"Link '{text}' ({_path(href)})", "category": "navigation", "url": url, "priority": "Low",
@@ -89,7 +96,7 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
                 continue
             nav_count += 1
             if first_safe_link is None and l.get("in_nav"):
-                first_safe_link = (text, href)
+                first_safe_link = (lname, href)
             add({"title": f"{'Menu' if l.get('in_nav') else 'Link'} '{text}' opens {_path(href)}", "category": "navigation",
                  "url": url, "priority": "High" if l.get("in_nav") else "Medium",
                  "steps": [step_click, {"action": "assert_status", "value": 400, "op": "lt",
@@ -102,7 +109,7 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
         if normalize_url(url) == start_norm and first_safe_link:
             text, href = first_safe_link
             add({"title": "Browser back/forward history works", "category": "navigation", "url": url,
-                 "steps": [{"action": "click", "locator": {"strategy": "role", "value": "link", "name": text, "exact": True}},
+                 "steps": [{"action": "click", "locator": {"strategy": "role", "value": "link", "name": text[:200], "exact": len(text) <= 200}},
                            {"action": "go_back"}, {"action": "assert_url_equals", "value": url},
                            {"action": "go_forward"}, {"action": "assert_url_not_contains", "value": "#__never__"},
                            {"action": "assert_status", "value": 400, "op": "lt"}],
@@ -111,9 +118,10 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
 
         for t in [t for t in inv.get("tabs", []) if t.get("visible") and t.get("text")][:4]:
             name = _clean(t["text"], 40)
+            tname = _locator_name(t)
             add({"title": f"Tab '{name}' becomes selected", "category": "functional", "url": url,
-                 "steps": [{"action": "click", "locator": {"strategy": "role", "value": "tab", "name": name, "exact": True}},
-                           {"action": "assert_attribute", "locator": {"strategy": "role", "value": "tab", "name": name, "exact": True},
+                 "steps": [{"action": "click", "locator": {"strategy": "role", "value": "tab", "name": tname[:200], "exact": len(tname) <= 200}},
+                           {"action": "assert_attribute", "locator": {"strategy": "role", "value": "tab", "name": tname[:200], "exact": len(tname) <= 200},
                             "name": "aria-selected", "value": "true"}],
                  "expected_result": "Activated tab exposes aria-selected=true (WAI-ARIA tabs pattern).", "tags": ["tabs"]})
 
@@ -122,7 +130,7 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
             if b.get("aria_haspopup") == "dialog" and text:
                 add({"title": f"Button '{text}' opens a dialog", "category": "functional", "url": url,
                      "expectation_basis": "inferred",
-                     "steps": [{"action": "click", "locator": {"strategy": "role", "value": "button", "name": text, "exact": True}},
+                     "steps": [{"action": "click", "locator": {"strategy": "role", "value": "button", "name": _locator_name(b)[:200], "exact": len(_locator_name(b)) <= 200}},
                                {"action": "assert_visible", "locator": {"strategy": "role", "value": "dialog"}},
                                {"action": "press", "key": "Escape"}],
                      "expected_result": "A dialog becomes visible (inferred from aria-haspopup=dialog).", "tags": ["modal"]})

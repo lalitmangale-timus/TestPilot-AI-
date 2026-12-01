@@ -31,7 +31,7 @@ export function RunPicker({ runs, runId, onChange, label = "Run" }: { runs: Run[
     <label className="flex items-center gap-2 text-sm">
       <span className="text-[var(--muted)]">{label}</span>
       <Select aria-label={label} value={runId ?? ""} onChange={(e) => onChange(Number(e.target.value))} className="w-72">
-        {runs.map((r) => <option key={r.id} value={r.id}>#{r.id} · {r.status} · {fmtDate(r.created_at)}</option>)}
+        {runs.map((r) => <option key={r.id} value={r.id}>#{r.id} · {r.outcome || r.status} · {fmtDate(r.created_at)}</option>)}
       </Select>
     </label>
   );
@@ -51,7 +51,7 @@ export function RequireProject({ children }: { children: React.ReactNode }) {
 
 export function NoRuns() {
   return (
-    <EmptyState title="No assessments yet for this project" action={<Link className="text-sm text-[var(--accent)] underline" to="/assessments/new">Start a new assessment</Link>}>
+    <EmptyState title="No scans yet for this project" action={<Link className="text-sm text-[var(--accent)] underline" to="/scan/new">Start a scan</Link>}>
       Results appear here once a run has executed. Nothing is shown until real data exists.
     </EmptyState>
   );

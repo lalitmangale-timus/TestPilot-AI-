@@ -36,6 +36,16 @@ The original single-page POC remains available at http://127.0.0.1:8090/legacy (
 To test the local demo site the server must be started with its exact address allow-listed (private addresses are
 blocked by default): `$env:TESTPILOT_INTERNAL_ALLOWLIST="127.0.0.1:8765"` — `start.ps1 -WithFixture` does this.
 
+### User journey
+
+1. **Get started** (shown automatically when you have no projects): name the project, add the website you are authorized to test (Production, Staging or Sandbox), pick a first goal.
+2. **Start Scan**: pick a scan type card (Quick Health Check, Functional, Responsive/Device, Accessibility, Performance, Full AI Audit), a scope (homepage, key pages, entire authorized site up to a page limit, or custom URLs) and devices. Everything else is under *Advanced settings*. The review panel lists checks, scope and limits before launch.
+3. **Live Scan**: stage stepper, a site map built from real discovery events, the latest real screenshot per device, live counters with honest denominators, and an activity feed. Technical logs are one tab away.
+4. **Results**: outcome banner (complete / partial / cancelled / failed) with scope and missing stages, headline metrics, charts that drill into Issues, an issue gallery, and the existing Function Checks / Device Testing / Visual Review / Accessibility / Performance pages as tabs.
+5. **Issues** and **Reports** as before. Other tools live under *Advanced Tools* in the sidebar. Old URLs (`/assessments/new`, `/defects`) redirect.
+
+**Scan outcome semantics.** A scan that hits its time limit before every selected stage finishes is recorded as `partial`, never `completed`. Every planned test run is stored with a status (including *Not executed* with a reason), so the outcome counts always add up. Execution reserves part of the time budget for selected audits. Failed tests are classified as a suspected site issue, an automation problem (element could not be located; not reported as a defect), or a browser/network problem. Runs recorded before this change get a derived `outcome` from the API.
+
 ### Optional local AI (Ollama)
 
 ```powershell

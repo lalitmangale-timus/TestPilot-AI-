@@ -157,35 +157,42 @@ class Crawler:
                 return "skipped", r + "; skipped in " + self.cfg.mode + " mode"
         return "pending", None
 
-    async def _enqueue(self, url: str, depth: int, parent: str | None, via: str) -> None:
+    async def _enqueue(self, url: str, depth: int, parent: str | None, via: str) -> CrawledPage | None:
+        """Register a newly discovered in-scope URL. Returns the page if this call discovered it."""
         try:
             norm = normalize_url(url)
         except ValueError:
-            return
+            return None
         async with self._lock:
             if norm in self.pages:
-                return
+                return None
             state, reason = self._filter(norm)
             cp = CrawledPage(url=url, normalized=norm, depth=depth, parent=parent, via=via, state=state, reason=reason)
             if state == "out_of_scope":
-                return  # external links are recorded as edges, not pages
+                return None  # external links are recorded as edges, not pages
             self.pages[norm] = cp
             if state != "pending":
-                await self.emit("page", f"Skipped {redact_url(norm)}: {reason}", {"url": redact_url(norm), "state": state, "reason": reason})
-                return
+                await self.emit("page", f"Skipped {redact_url(norm)}: {reason}",
+                                {"url": redact_url(norm), "state": state, "reason": reason,
+                                 "parent": redact_url(parent) if parent else None, "depth": depth})
+                return cp
             if depth > self.cfg.max_depth:
                 cp.state, cp.reason = "capped", f"Depth {depth} exceeds max depth {self.cfg.max_depth}"
-                return
+                return cp
             queued = sum(1 for p in self.pages.values() if p.state in ("pending", "crawling", "crawled", "failed"))
             if queued > self.cfg.max_pages:
                 cp.state, cp.reason = "capped", f"Page limit ({self.cfg.max_pages}) reached"
                 if "max_pages" not in self.cap_reasons:
                     self.cap_reasons.append("max_pages")
-                return
+                return cp
         await self.queue.put(cp)
+        return cp
 
     async def _visit(self, cp: CrawledPage) -> None:
         cp.state = "crawling"
+        await self.emit("page", f"Crawling {redact_url(cp.normalized)}",
+                        {"url": redact_url(cp.normalized), "state": "crawling", "parent": redact_url(cp.parent) if cp.parent else None,
+                         "depth": cp.depth, "browser": self.engine, "viewport": self.vp.name})
         policy = NetworkPolicy(self.allowed, mode=self.cfg.mode, allow_third_party_assets=self.cfg.allow_third_party_assets,
                                timeout_ms=self.cfg.page_timeout_ms)
         res = await self.bm.new_context(self.engine, self.vp, policy)
@@ -224,7 +231,9 @@ class Crawler:
                         title="Page failed to load", description=msg, page_url=cp.normalized,
                         browser=self.engine, viewport=self.vp.name))
                 self.observations.extend(mon.observations)
-                await self.emit("page", f"Failed {redact_url(cp.normalized)}: {cp.reason}", {"url": redact_url(cp.normalized), "state": cp.state})
+                await self.emit("page", f"Failed {redact_url(cp.normalized)}: {cp.reason}",
+                                {"url": redact_url(cp.normalized), "state": cp.state,
+                                 "parent": redact_url(cp.parent) if cp.parent else None, "depth": cp.depth})
                 return
             try:
                 await page.wait_for_load_state("load", timeout=min(10000, self.cfg.page_timeout_ms))
@@ -249,6 +258,7 @@ class Crawler:
                                                          parent=cp.normalized, via="redirect", state="crawled",
                                                          status=cp.status, title=cp.title, final_url=page.url,
                                                          inventory=inv, load_ms=cp.load_ms)
+            children: list[CrawledPage] = []
             for link in inv.get("links", []):
                 href = link.get("href") or ""
                 if not href.startswith(("http://", "https://")):
@@ -256,15 +266,24 @@ class Crawler:
                 scoped = in_scope(href, self.allowed)
                 cp.out_links.append((href, (link.get("text") or "")[:200], scoped))
                 if scoped:
-                    await self._enqueue(href, cp.depth + 1, cp.normalized, "link")
+                    child = await self._enqueue(href, cp.depth + 1, cp.normalized, "link")
+                    if child is not None:
+                        children.append(child)
             for r in list(routes) + list((inv.get("meta") or {}).get("hash_routes") or []):
                 if in_scope(r, self.allowed):
-                    await self._enqueue(r, cp.depth + 1, cp.normalized, "spa")
+                    child = await self._enqueue(r, cp.depth + 1, cp.normalized, "spa")
+                    if child is not None:
+                        children.append(child)
             counts = inventory_counts(inv)
+            # Discovery edges are genuine: each child URL was first found on this page.
             await self.emit("page", f"Crawled {redact_url(cp.normalized)} (HTTP {cp.status}, {counts['links']} links, "
                                     f"{counts['buttons']} buttons, {counts['forms']} forms)",
-                            {"url": redact_url(cp.normalized), "status": cp.status, "title": cp.title, "counts": counts,
-                             "depth": cp.depth, "crawled": self.crawled_count})
+                            {"url": redact_url(cp.normalized), "state": "crawled", "status": cp.status, "title": cp.title,
+                             "counts": counts, "depth": cp.depth, "crawled": self.crawled_count,
+                             "parent": redact_url(cp.parent) if cp.parent else None,
+                             "children": [{"url": redact_url(c.normalized), "state": "queued" if c.state == "pending" else c.state}
+                                          for c in children[:200]],
+                             "children_total": len(children), "discovered": len(self.pages)})
         finally:
             await safe_close(ctx)
 
@@ -301,6 +320,8 @@ class Crawler:
         t0 = time.monotonic()
         await self.emit("stage", "Discovery: crawling authorized scope", {"stage": "discovery"})
         await self._enqueue(self.cfg.start_url, 0, None, "start")
+        for u in self.cfg.seed_urls:
+            await self._enqueue(u, 0, None, "custom")
         sitemap_urls: list[str] = []
         if self.cfg.use_sitemap:
             try:

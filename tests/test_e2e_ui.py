@@ -5,6 +5,7 @@ Requires `frontend/dist` (run scripts/build-frontend.ps1). Screenshots are writt
 from __future__ import annotations
 
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -21,8 +22,10 @@ from fixtures.demo_site.server import FixtureServer
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "test-results" / "e2e"
 pytestmark = [pytest.mark.e2e, pytest.mark.browser]
-PAGES = ["/", "/assessments/new", "/projects", "/discovery", "/plans", "/cases", "/live", "/functional", "/responsive", "/visual",
-         "/accessibility", "/performance", "/defects", "/agents", "/regression", "/history", "/reports", "/integrations", "/users", "/settings"]
+# new journey routes plus every pre-existing route (old bookmarks must keep working)
+PAGES = ["/", "/scan/new", "/assessments/new", "/projects", "/onboarding", "/results", "/issues", "/discovery", "/plans", "/cases", "/live",
+         "/functional", "/responsive", "/visual", "/accessibility", "/performance", "/defects", "/agents", "/regression", "/history",
+         "/reports", "/integrations", "/users", "/settings"]
 
 
 def _free_port() -> int:
@@ -94,37 +97,49 @@ def test_full_ui_flow(server):
         page.get_by_label("Email").fill("e2e@example.test")
         page.get_by_label("Password").fill("E2ePassword123")
         page.get_by_role("button", name="Create account").click()
-        expect(page.get_by_role("heading", name="Overview")).to_be_visible()
-        page.screenshot(path=str(OUT / "01-overview-empty.png"))
-        # project + website authorization
-        page.get_by_role("link", name="Create your first project").click()
-        page.get_by_role("button", name="New project").click()
-        page.get_by_label("Name").fill("Demo fixture")
-        page.get_by_role("button", name="Create").click()
-        expect(page.get_by_text("No websites authorized yet.")).to_be_visible()
+        # no projects yet: the landing page is the guided onboarding
+        expect(page.get_by_role("heading", name="Welcome to TestPilot AI")).to_be_visible()
+        page.screenshot(path=str(OUT / "01-onboarding.png"))
+        page.get_by_label("Project name").fill("Demo fixture")
+        page.get_by_role("button", name="Create project").click()
         page.get_by_label("Website URL").fill(fx.base_url)
-        page.get_by_label("Environment").select_option("local")
-        page.get_by_label("Authorization basis").fill("Local fixture owned by the QA team")
+        page.get_by_text("Sandbox", exact=True).click()
+        page.get_by_label("Who authorized testing?").fill("Local fixture owned by the QA team")
         page.get_by_label("I am authorized to test this website").check()
-        page.get_by_role("button", name="Authorize website").click()
-        expect(page.get_by_text("Authorized", exact=False).first).to_be_visible()
-        page.screenshot(path=str(OUT / "02-projects.png"))
-        # new assessment (quick mode)
-        page.get_by_role("link", name="New Assessment").click()
-        expect(page.get_by_label("Start URL")).to_have_value(fx.base_url + "/")
-        page.get_by_role("button", name="Next").click()  # categories
-        page.get_by_role("button", name="Next").click()  # browsers/viewports
-        page.get_by_role("button", name="Next").click()  # review
-        page.get_by_label("I confirm I am authorized").check()
-        page.screenshot(path=str(OUT / "03-wizard-review.png"))
-        page.get_by_role("button", name="Launch assessment").click()
-        expect(page.get_by_role("heading", name="Live execution")).to_be_visible()
-        expect(page.get_by_text("stream connected")).to_be_visible(timeout=15000)
+        page.get_by_role("button", name="Add website").click()
+        page.get_by_text("Responsive / Device", exact=True).click()
+        page.screenshot(path=str(OUT / "02-onboarding-goal.png"))
+        page.get_by_role("button", name="Set up scan").click()
+        # scan setup: visual cards, advanced collapsed; enable every non-AI check for broad coverage
+        expect(page.get_by_role("heading", name="Start scan")).to_be_visible()
+        expect(page.get_by_label("Start URL")).to_have_value(fx.base_url)
+        page.get_by_role("button", name="Advanced settings").click()
+        for cat in ("functional", "accessibility", "performance"):
+            page.locator(f"#cat-{cat}").check()
+        page.get_by_label("I am authorized to test this scope").check()
+        page.screenshot(path=str(OUT / "03-scan-setup.png"), full_page=True)
+        page.get_by_role("button", name="Launch scan").click()
+        expect(page.get_by_role("heading", name="Live scan")).to_be_visible()
+        expect(page.get_by_text(re.compile("Live stream connected|replay of recorded events"))).to_be_visible(timeout=15000)
         page.wait_for_timeout(6000)
+        expect(page.locator("svg[aria-label^='Crawl map']")).to_be_visible()  # graph built from real discovery events
         page.screenshot(path=str(OUT / "04-live-running.png"))
         expect(page.locator("text=Run completed").first).to_be_visible(timeout=240000)
-        page.wait_for_timeout(1500)
+        page.wait_for_timeout(2000)
         page.screenshot(path=str(OUT / "05-live-done.png"), full_page=True)
+        # reload replays recorded events without duplicates
+        page.reload()
+        expect(page.get_by_text("replay of recorded events")).to_be_visible(timeout=15000)
+        assert page.locator("text=Run completed").count() == 1
+        # results: honest outcome banner and charts
+        page.get_by_role("button", name="View results").click()
+        expect(page.get_by_text("Scan complete", exact=True)).to_be_visible()
+        expect(page.get_by_text("Issues by severity")).to_be_visible()
+        page.wait_for_timeout(1000)
+        page.screenshot(path=str(OUT / "05b-results.png"), full_page=True)
+        page.get_by_role("tab", name="Device Testing").click()
+        page.wait_for_timeout(800)
+        assert not page.get_by_role("alert").count()
         # every page renders without errors
         for i, path in enumerate(PAGES):
             page.goto(base + path)

@@ -24,7 +24,7 @@ export default function Defects() {
   const { projectId, can } = useApp();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
-  const [f, setF] = useState({ q: "", severity: "", status: "", category: "", source: "", sort: "severity", run_id: params.get("run") || "", page: 1 });
+  const [f, setF] = useState({ q: "", severity: params.get("severity") || "", status: "", category: params.get("category") || "", source: params.get("source") || "", sort: "severity", run_id: params.get("run") || "", page: 1 });
   const qs = new URLSearchParams(Object.entries(f).filter(([, v]) => v).map(([k, v]) => [k, String(v)])).toString();
   const list = useApi<Paged<Finding>>(projectId ? `projects/${projectId}/findings?page_size=50&${qs}` : null, [projectId, qs]);
   const users = useApi<{ items: { id: number; name: string }[] }>("users");
@@ -55,7 +55,7 @@ export default function Defects() {
   const x = detail.data;
   return (
     <RequireProject>
-      <PageHeader title="Defect management" description="Unique defects (deduplicated by fingerprint) with every occurrence preserved. Severity rules are explainable and editable in Settings." />
+      <PageHeader title="Issues" description="Unique defects (deduplicated by fingerprint) with every occurrence preserved. Severity rules are explainable and editable in Settings." />
       <Card title={<div className="flex flex-wrap items-center gap-2">
         <Input aria-label="Search defects" placeholder="Search…" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value, page: 1 })} className="w-52" />
         <Select aria-label="Severity" value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value, page: 1 })} className="w-36"><option value="">All severities</option>{SEVERITIES.map((s) => <option key={s}>{s}</option>)}</Select>

@@ -293,5 +293,5 @@ def run_executions(run_id: int, status: str | None = None, db: Session = Depends
         "title": cases[e.case_id].title if e.case_id in cases else "", "category": cases[e.case_id].category if e.case_id in cases else "",
         "source": cases[e.case_id].source if e.case_id in cases else "", "status": e.status, "reason": e.reason,
         "actual": e.actual_result, "browser": e.browser, "viewport": e.viewport, "duration_ms": e.duration_ms,
-        "attempts": e.attempts, "step_results": e.step_results, "evidence_ids": e.evidence_ids, "healing": e.healing,
+        "attempts": e.attempts, "failure_kind": e.failure_kind, "step_results": e.step_results, "evidence_ids": e.evidence_ids, "healing": e.healing,
         "expected": cases[e.case_id].expected_result if e.case_id in cases else ""} for e in execs]}

@@ -20,14 +20,14 @@ export default function History() {
     <>
       <PageHeader title="Test history" description="All assessment runs across your accessible projects, with outcomes and durations. Results persist across restarts." />
       <Card actions={<Select aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="w-40"><option value="">All statuses</option>
-        {["queued", "running", "completed", "failed", "cancelled", "interrupted"].map((s) => <option key={s}>{s}</option>)}</Select>}>
+        {["queued", "running", "completed", "partial", "failed", "cancelled", "interrupted"].map((s) => <option key={s}>{s}</option>)}</Select>}>
         {d.loading && !d.data ? <Loading /> : <ErrorBox error={d.error} />}
         <Table head={["Run", "Project", "Status", "Trigger", "Mode", "Start URL", "Pages", "Executions", "Unique / new defects", "Started", "Duration", ""]}>
           {(d.data?.items || []).map((r) => {
             const cr = r.counts.case_results || {};
             return (
               <tr key={r.id}>
-                <Td><Link className="text-[var(--accent)] underline" to={`/live?run=${r.id}`}>#{r.id}</Link></Td><Td>{r.project_name}</Td><Td><RunStatus status={r.status} /></Td>
+                <Td><Link className="text-[var(--accent)] underline" to={`/live?run=${r.id}`}>#{r.id}</Link></Td><Td>{r.project_name}</Td><Td><RunStatus status={r.outcome || r.status} /></Td>
                 <Td><Badge>{r.trigger}{r.attempt && r.attempt > 1 ? ` · attempt ${r.attempt}` : ""}</Badge></Td><Td>{r.mode}</Td>
                 <Td className="max-w-64 truncate" title={r.start_url}>{r.start_url}</Td><Td className="tabular-nums">{r.counts.pages_crawled ?? "-"}</Td>
                 <Td className="text-xs tabular-nums">{Object.keys(cr).length ? `${cr.Passed || 0} passed · ${cr.Failed || 0} failed · ${cr.Blocked || 0} blocked` : "-"}</Td>

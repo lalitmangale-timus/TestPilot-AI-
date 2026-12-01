@@ -37,6 +37,7 @@ from app.security.url_guard import check_destination, in_scope
 from app.services.events import forget_run, record_event
 from app.services.evidence import QuotaExceeded, read_evidence, save_evidence
 from app.services.findings import next_key, persist_findings
+from app.services.run_outcome import TIME_LIMIT, derive_outcome
 from app.testing import defects as D
 from app.testing import actions as A
 from app.testing.audit import AuditOutput, audit_page
@@ -52,6 +53,22 @@ class RunAborted(Exception):
     pass
 
 
+# Friendly pipeline stages shown in the UI; each carries an explicit status so a
+# finished run never implies that a stage ran when it was skipped or cut short.
+STAGE_ORDER = ["scope", "discovery", "planning", "execution", "audit", "vision", "report"]
+
+
+def _not_executed_kind(reason: str) -> str:
+    r = (reason or "").lower()
+    if "time limit" in r or "duration limit" in r or "time budget" in r:
+        return TIME_LIMIT
+    if "cancel" in r:
+        return "cancelled"
+    if "no executable steps" in r:
+        return "no_steps"
+    return "other"
+
+
 class Pipeline:
     def __init__(self, run_id: int, transport: Any = None):
         self.run_id = run_id
@@ -62,6 +79,10 @@ class Pipeline:
         self._cancel_checked = 0.0
         self._cancelled = False
         self.case_results: dict[str, int] = {PASSED: 0, FAILED: 0, BLOCKED: 0, SKIPPED: 0, NOT_EXECUTED: 0, MANUAL: 0}
+        self.stages: dict[str, dict] = {s: {"status": "pending"} for s in STAGE_ORDER}
+        self.incomplete: list[dict] = []
+        self.not_executed_reasons: dict[str, int] = {}
+        self.failure_kinds: dict[str, int] = {}
 
     # ---- helpers -----------------------------------------------------------------
     async def emit(self, type_: str, message: str, data: dict | None = None, level: str = "info", stage: str | None = None):
@@ -85,6 +106,20 @@ class Pipeline:
     def bump(self, key: str, n: int = 1):
         self.counts[key] = self.counts.get(key, 0) + n
 
+    def set_stage(self, name: str, status: str, reason: str | None = None, **extra):
+        """Record a stage's real status (pending|running|completed|partial|skipped|failed|cancelled)."""
+        st: dict[str, Any] = {"status": status, **extra}
+        if reason:
+            st["reason"] = reason
+        self.stages[name] = st
+        self.counts["stages"] = {k: dict(v) for k, v in self.stages.items()}
+
+    def add_incomplete(self, stage: str, kind: str, message: str):
+        item = {"stage": stage, "kind": kind, "message": message}
+        if item not in self.incomplete:
+            self.incomplete.append(item)
+        self.counts["incomplete_reasons"] = list(self.incomplete)
+
     # ---- main --------------------------------------------------------------------
     async def run(self) -> None:
         with session_scope() as db:
@@ -100,13 +135,17 @@ class Pipeline:
             run.status, run.stage, run.started_at = "running", "scope", datetime.now(timezone.utc)
             provider_row = db.get(AIProvider, self.cfg.ai.provider_id) if self.cfg.ai.provider_id else None
             self.provider_cfg = None
+            # agents paused on the Agents page fall back to their labelled rule-based behaviour
+            self.paused_agents = {a for a, on in ((provider_row.agents_enabled or {}) if provider_row else {}).items() if on is False}
             if provider_row and provider_row.org_id == project.org_id and provider_row.enabled \
                     and "ai_analysis" in self.cfg.categories:
                 self.provider_cfg = ProviderConfig.from_model(provider_row)
         self.deadline = time.monotonic() + self.cfg.max_duration_s
         try:
+            self.set_stage("scope", "running")
             await self.emit("stage", "Validating authorization and scope", {"stage": "scope"}, stage="scope")
             await self._validate_scope(websites)
+            self.set_stage("scope", "completed")
             async with BrowserManager(headless=self.cfg.headless) as bm:
                 self.bm = bm
                 crawl = await self._discover()
@@ -116,12 +155,21 @@ class Pipeline:
                 await self._vision()
             await self._finalize("completed")
         except RunAborted:
+            for name, st in self.stages.items():
+                if st["status"] == "running":
+                    self.set_stage(name, "cancelled", "Run cancelled")
             await self._finalize("cancelled")
         except ScopeError as exc:
+            for name, st in self.stages.items():
+                if st["status"] == "running":
+                    self.set_stage(name, "failed", str(exc)[:200])
             await self.emit("error", f"Run rejected: {exc}", {"reason": str(exc)}, level="error")
             await self._finalize("failed", error=str(exc), analyse=False)
         except Exception as exc:  # noqa: BLE001 - keep worker alive, persist error
             log.exception("Run %s failed", self.run_id)
+            for name, st in self.stages.items():
+                if st["status"] == "running":
+                    self.set_stage(name, "failed", f"{exc.__class__.__name__}")
             await self.emit("error", f"Run failed: {exc.__class__.__name__}: {str(exc)[:300]}",
                             {"trace": traceback.format_exc()[-1500:]}, level="error")
             await self._finalize("failed", error=f"{exc.__class__.__name__}: {str(exc)[:500]}")
@@ -147,6 +195,7 @@ class Pipeline:
     # ---- discovery ---------------------------------------------------------------
     async def _discover(self) -> CrawlResult:
         self.check_cancel()
+        self.set_stage("discovery", "running")
         await self.emit("stage", "Discovering pages", {"stage": "discovery"}, stage="discovery")
         crawl_cfg = self.cfg
         # crawl with the first browser that launches
@@ -161,6 +210,8 @@ class Pipeline:
         async def emit(t, m, d):
             if t == "page" and d.get("crawled"):
                 self.counts["pages_crawled"] = d["crawled"]
+            if t == "page" and d.get("discovered"):
+                self.counts["pages_discovered"] = d["discovered"]
             await self.emit(t, m, d)
 
         crawler = Crawler(crawl_cfg, self.bm, emit, self.is_cancelled, self.deadline)
@@ -215,14 +266,20 @@ class Pipeline:
                         {"crawled": len(crawled), "discovered": len(crawl.pages), "capped": crawl.capped})
         if not crawled:
             raise ScopeError("No pages could be crawled (start page failed or was blocked). See events for details.")
+        if "max_duration" in crawl.cap_reasons:
+            self.add_incomplete("discovery", TIME_LIMIT, "Discovery stopped when the run time limit was reached.")
+            self.set_stage("discovery", "partial", "Time limit reached", crawled=len(crawled), discovered=len(crawl.pages))
+        else:
+            self.set_stage("discovery", "completed", crawled=len(crawled), discovered=len(crawl.pages))
         self.crawl = crawl
         return crawl
 
     # ---- planning & generation -------------------------------------------------------
     def _agent_ctx(self) -> AG.AgentContext:
         enabled = set(self.cfg.ai.agents) | ({"vision"} if self.cfg.ai.vision else set()) | {"self_healing"}
+        paused = getattr(self, "paused_agents", set())
         return AG.AgentContext(project_id=self.project_id, run_id=self.run_id, provider_cfg=self.provider_cfg,
-                               enabled=enabled, transport=self.transport)
+                               enabled=enabled - paused, transport=self.transport, paused=paused)
 
     def _page_summaries(self, crawl: CrawlResult) -> list[dict]:
         out = []
@@ -263,6 +320,7 @@ class Pipeline:
 
     async def _plan_and_generate(self, crawl: CrawlResult) -> tuple[list[dict], int | None]:
         self.check_cancel()
+        self.set_stage("planning", "running")
         await self.emit("stage", "Planning tests", {"stage": "planning"}, stage="planning")
         ctx = self._agent_ctx()
         self.agent_ctx = ctx
@@ -373,6 +431,7 @@ class Pipeline:
         self.counts["checks_skipped"] = len(skipped)
         for s in skipped[:30]:
             await self.emit("test", f"Skipped check: {s['check']} - {s['reason']}", {"status": "Skipped", **s})
+        self.set_stage("planning", "completed", cases=len(cases))
         await self.emit("log", f"{len(cases)} test case(s) ready ({len(det_cases)} deterministic, {len(ai_cases)} AI)",
                         {"cases": len(cases)})
         return cases, plan_id
@@ -405,10 +464,20 @@ class Pipeline:
 
     # ---- execution ---------------------------------------------------------------
     async def _execute(self, cases: list[dict]):
-        if "functional" not in self.cfg.categories or not cases:
+        if "functional" not in self.cfg.categories:
+            self.set_stage("execution", "skipped", "Functional checks not selected")
+            return
+        if not cases:
+            self.set_stage("execution", "skipped", "No test cases were generated")
             return
         self.check_cancel()
+        self.set_stage("execution", "running")
         await self.emit("stage", f"Executing {len(cases)} test case(s)", {"stage": "execution"}, stage="execution")
+        # Reserve part of the remaining time for selected audit stages instead of letting
+        # execution silently consume the whole budget.
+        now = time.monotonic()
+        audits_selected = bool(set(self.cfg.categories) & {"responsive", "visual", "accessibility", "performance"})
+        self.exec_deadline = now + max(0.0, self.deadline - now) * 0.65 if audits_selected else self.deadline
         storage_state = None
         if self.cfg.mode == "staging" and self.secret_blob:
             raw = decrypt_secret(self.secret_blob)
@@ -425,22 +494,33 @@ class Pipeline:
         self.counts["executions_planned"] = len(jobs)
         video_dir = str(Path(__import__("tempfile").mkdtemp(prefix="tp-video-"))) if self.cfg.record_video else None
 
+        from app.testing.executor import ExecResult
+
         async def one(case, engine, vp):
             async with sem:
                 if self.is_cancelled():
-                    return
-                if time.monotonic() > self.deadline:
-                    res_status, reason = NOT_EXECUTED, "Run duration limit reached"
-                    from app.testing.executor import ExecResult
-                    res = ExecResult(res_status, reason)
+                    res = ExecResult(NOT_EXECUTED, "Run cancelled before this test started")
+                elif time.monotonic() > self.exec_deadline:
+                    why = ("Execution time budget used up (remaining time reserved for selected audits)"
+                           if self.exec_deadline < self.deadline else "Run time limit reached before this test started")
+                    res = ExecResult(NOT_EXECUTED, why)
                 else:
+                    self.bump("executions_started")
                     await self.emit("test", f"Running {case['key']}: {case['title'][:80]} [{engine} {vp.name}]",
-                                    {"case": case["key"], "status": "running", "browser": engine, "viewport": vp.name})
+                                    {"case": case["key"], "status": "running", "browser": engine, "viewport": vp.name,
+                                     "url": redact_url(case.get("url") or "")})
                     res = await execute_case(self.bm, case, self.cfg, engine, vp, ai_healer=healer,
-                                             storage_state=storage_state, video_dir=video_dir, deadline=self.deadline)
+                                             storage_state=storage_state, video_dir=video_dir, deadline=self.exec_deadline)
                 await self._store_execution(case, engine, vp, res)
 
         await asyncio.gather(*(one(c, e, v) for c, e, v in jobs))
+        ne_time = self.not_executed_reasons.get(TIME_LIMIT, 0)
+        if ne_time:
+            self.add_incomplete("execution", TIME_LIMIT, f"{ne_time} of {len(jobs)} planned test execution(s) were not started "
+                                                         "because the time budget ran out.")
+            self.set_stage("execution", "partial", "Time limit reached", planned=len(jobs), not_started=ne_time)
+        elif not self.is_cancelled():
+            self.set_stage("execution", "completed", planned=len(jobs))
         AG.record_orchestrator(ctx, {"executions": len(jobs), "results": self.case_results,
                                      "note": "Execution agent is a deterministic, allowlisted orchestrator (no LLM)."})
         self.check_cancel()
@@ -473,6 +553,14 @@ class Pipeline:
         self.case_results[res.status] = self.case_results.get(res.status, 0) + 1
         self.bump("cases_executed" if res.status in (PASSED, FAILED) else "cases_not_run")
         self.counts["case_results"] = dict(self.case_results)
+        kind = getattr(res, "failure_kind", None) if res.status == FAILED else None
+        if kind:
+            self.failure_kinds[kind] = self.failure_kinds.get(kind, 0) + 1
+            self.counts["failure_kinds"] = dict(self.failure_kinds)
+        if res.status == NOT_EXECUTED:
+            k = _not_executed_kind(res.reason)
+            self.not_executed_reasons[k] = self.not_executed_reasons.get(k, 0) + 1
+            self.counts["not_executed_reasons"] = dict(self.not_executed_reasons)
         evidence_ids = []
         with session_scope() as db:
             for name, png in res.screenshots[:4]:
@@ -499,14 +587,20 @@ class Pipeline:
             db.add(TestExecution(case_id=case["id"], case_version=case.get("version", 1), run_id=self.run_id, status=res.status,
                                  reason=res.reason[:2000], actual_result=res.actual[:2000], browser=engine, viewport=vp.name,
                                  duration_ms=res.duration_ms, attempts=res.attempts, step_results=res.step_results,
-                                 evidence_ids=evidence_ids, healing=res.healing))
+                                 evidence_ids=evidence_ids, healing=res.healing, failure_kind=kind))
             tc = db.get(TestCase, case["id"])
             if tc:
                 tc.last_status = res.status
         level = "error" if res.status == FAILED else ("warning" if res.status in (BLOCKED, MANUAL) else "info")
         await self.emit("test", f"{case['key']} {res.status}" + (f": {res.reason[:200]}" if res.reason else ""),
                         {"case": case["key"], "status": res.status, "browser": engine, "viewport": vp.name,
-                         "duration_ms": res.duration_ms, "evidence": evidence_ids[:2]}, level=level)
+                         "duration_ms": res.duration_ms, "evidence": evidence_ids[:2], "failure_kind": kind,
+                         "url": redact_url(case.get("url") or ""), "title": case.get("title", "")[:120]}, level=level)
+        if kind == "automation":
+            # The test could not locate/drive an element: an automation problem or an
+            # inconclusive result, not a confirmed website defect.
+            self.bump("automation_errors")
+            return
         if res.status == FAILED and not res.reason.startswith("Infrastructure:"):
             target = (case.get("test_data") or {}).get("target_url")
             m = re.search(r"HTTP status (\d{3})", res.reason)
@@ -531,8 +625,10 @@ class Pipeline:
     async def _audit(self, crawl: CrawlResult):
         cats = set(self.cfg.categories)
         if not cats & {"responsive", "visual", "accessibility", "performance"}:
+            self.set_stage("audit", "skipped", "No audit categories selected")
             return
         self.check_cancel()
+        self.set_stage("audit", "running")
         pages, seen_final = [], set()
         for p in crawl.crawled:
             key = normalize_url(p.final_url or p.url)
@@ -552,7 +648,10 @@ class Pipeline:
         async def one(cp, engine, idx, vp):
             async with sem:
                 if self.is_cancelled() or time.monotonic() > self.deadline:
+                    self.bump("audits_skipped")
+                    self.counts["audits_skip_reason"] = "cancelled" if self.is_cancelled() else TIME_LIMIT
                     return
+                self.bump("audits_started")
                 url = cp.final_url or cp.url
                 out = await audit_page(self.bm, self.cfg, url, engine, vp,
                                        do_layout="responsive" in cats, do_a11y="accessibility" in cats and idx == 0,
@@ -561,6 +660,13 @@ class Pipeline:
                 await self._store_audit(cp, out, vp, idx)
 
         await asyncio.gather(*(one(*j) for j in jobs))
+        skipped = self.counts.get("audits_skipped", 0)
+        if skipped and self.counts.get("audits_skip_reason") == TIME_LIMIT:
+            self.add_incomplete("audit", TIME_LIMIT, f"{skipped} of {len(jobs)} planned page audits did not run: time limit reached.")
+            self.set_stage("audit", "partial" if self.counts.get("audits_done") else "skipped", "Time limit reached",
+                           planned=len(jobs), done=self.counts.get("audits_done", 0))
+        elif not self.is_cancelled():
+            self.set_stage("audit", "completed", planned=len(jobs), done=self.counts.get("audits_done", 0))
         if "performance" in cats and self.cfg.performance.use_lighthouse and not self.is_cancelled():
             await self._lighthouse(pages)
         self.check_cancel()
@@ -687,8 +793,12 @@ class Pipeline:
     # ---- vision ------------------------------------------------------------------
     async def _vision(self):
         if not (self.cfg.ai.vision and self.provider_cfg and getattr(self, "screens", None)):
+            why = ("AI vision review not selected" if not self.cfg.ai.vision else
+                   "No AI provider configured" if not self.provider_cfg else "No screenshots were captured")
+            self.set_stage("vision", "skipped", why)
             return
         self.check_cancel()
+        self.set_stage("vision", "running")
         await self.emit("stage", "Vision analysis of screenshots", {"stage": "vision"}, stage="vision")
         picks = sorted(self.screens, key=lambda s: (-s[4], s[2]))[: self.cfg.ai.max_vision_images]
         ctx = self.agent_ctx
@@ -715,6 +825,8 @@ class Pipeline:
                     confidence=min(iss.confidence, 0.6), source="ai_suspected"))
             await self.emit("agent", f"Vision agent ({out.model}) reported {len(out.output.issues)} suspected issue(s) on "
                                      f"{redact_url(url)} [{vpn}]", {"agent": "vision", "status": out.status})
+        if self.stages["vision"]["status"] == "running":
+            self.set_stage("vision", "completed")
 
     # ---- finalize ----------------------------------------------------------------
     def _consolidate(self) -> list[D.Observation]:
@@ -728,6 +840,11 @@ class Pipeline:
 
     async def _finalize(self, status: str, error: str | None = None, analyse: bool = True):
         stats: dict[str, Any] = {}
+        self.set_stage("report", "running")
+        if status == "completed":
+            # never call a run "completed" when selected stages were cut short
+            status, reasons = derive_outcome(status, {**self.counts, "incomplete_reasons": self.incomplete})
+            self.counts["incomplete_reasons"] = reasons
         try:
             obs = self._consolidate()
             deduped = D.deduplicate(obs)
@@ -737,14 +854,16 @@ class Pipeline:
                     project = db.get(Project, self.project_id)
                     persisted = persist_findings(db, project, self.run_id, deduped)
             self.counts.update({"observations": len(obs), "unique_defects": len(deduped), "new_defects": persisted["new"],
-                                "recurring_defects": persisted["recurring"], "reopened_defects": persisted["reopened"]})
-            if analyse and hasattr(self, "agent_ctx") and status in ("completed", "cancelled"):
+                                "recurring_defects": persisted["recurring"], "reopened_defects": persisted["reopened"],
+                                "defects_by_source": _by_source(deduped)})
+            if analyse and hasattr(self, "agent_ctx") and status in ("completed", "partial", "cancelled"):
                 await self._defect_analysis(persisted["finding_ids"])
                 stats = await self._summaries(status, deduped)
         except Exception as exc:  # noqa: BLE001
             log.exception("Finalize failed")
             error = (error or "") + f" | finalize: {exc.__class__.__name__}: {str(exc)[:300]}"
             status = "failed"
+        self.set_stage("report", "completed" if status != "failed" else "failed")
         with session_scope() as db:
             run = db.get(Run, self.run_id)
             if run:
@@ -755,7 +874,8 @@ class Pipeline:
                 run.error = error
                 if stats:
                     run.summary = {**(run.summary or {}), **stats}
-        await self.emit("done", f"Run {status}" + (f": {error}" if error else ""), {"status": status, "counts": self.counts},
+        label = "Run partial (time limit reached; partial results kept)" if status == "partial" else f"Run {status}"
+        await self.emit("done", label + (f": {error}" if error else ""), {"status": status, "counts": self.counts},
                         level="error" if status == "failed" else "info", stage=status)
         try:
             from app.integrations.notify import notify_run_finished
@@ -831,6 +951,14 @@ class Pipeline:
                                   input_summary=reg["counts"])
             out["regression"] = {**reg, "narrative": nar.output.narrative, "narrative_source": f"ai:{nar.model}" if nar.is_ai else "template"}
         return out
+
+
+def _by_source(deduped) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for d in deduped:
+        src = getattr(d, "source", None) or "deterministic"
+        out[src] = out.get(src, 0) + 1
+    return out
 
 
 class ScopeError(Exception):

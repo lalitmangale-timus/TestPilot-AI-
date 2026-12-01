@@ -43,6 +43,25 @@ class ExecResult:
     video_path: str | None = None
     healing: list[dict] = field(default_factory=list)
     console_errors: list[str] = field(default_factory=list)
+    # For Failed results: "defect" (an assertion about the website failed), "automation"
+    # (the test could not locate or drive an element: inconclusive, not a confirmed defect)
+    # or "infrastructure" (browser/network problem).
+    failure_kind: str | None = None
+
+
+AUTOMATION_PATTERNS = re.compile(r"(Element not found|^(?!Text ).{0,300} not found$|Form .* not found|strict mode violation|"
+                                 r"element is not (visible|enabled|attached|stable)|Element is outside of the viewport|"
+                                 r"intercepts pointer events)", re.I)
+
+
+def classify_failure(reason: str, step_detail: str = "") -> str:
+    """Classify a failed execution without inflating defect counts."""
+    if (reason or "").startswith("Infrastructure:"):
+        return "infrastructure"
+    text = step_detail or reason or ""
+    if AUTOMATION_PATTERNS.search(text) or re.search(r"\) timed out$", reason or ""):
+        return "automation"
+    return "defect"
 
 
 class StepBlocked(Exception):
@@ -493,6 +512,10 @@ async def _attempt(bm, case, steps, cfg, engine, vp, approved, ai_healer, storag
         result.reason = "Infrastructure: " + redact_text(str(exc).splitlines()[0][:300])
         result.actual = result.reason
     finally:
+        if result.status == FAILED and not result.failure_kind:
+            failed = next((s for s in result.step_results if s.get("status") == "failed"), {})
+            detail = failed.get("detail", "") if failed.get("detail") != "timeout" else ""
+            result.failure_kind = classify_failure(result.reason, detail)
         if cfg.record_trace:
             import tempfile
             from pathlib import Path

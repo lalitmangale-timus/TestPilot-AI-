@@ -261,3 +261,18 @@ def test_real_ollama_vision_agent(fixture_site):
         for f in db.scalars(select(Finding).where(Finding.project_id == pid, Finding.category == "ai_suspected_visual")):
             assert f.source == "ai_suspected" and f.confidence <= 0.6
         print("VISION:", [(a.status, a.model, a.latency_ms, a.output) for a in v])
+
+
+async def test_paused_agent_is_not_called():
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return ollama_reply({"journeys": [], "functional_areas": []})
+    ctx = _ctx(handler)
+    ctx.paused = {"discovery"}
+    ctx.enabled = ctx.enabled - {"discovery"}
+    out = await AG.invoke(ctx, "discovery", "x", {"pages": []}, AG.DiscoveryOut, lambda: AG.fallback_discovery([]))
+    assert not calls and out.status == "fallback" and not out.is_ai
+    with session_scope() as db:
+        assert "paused" in str(db.get(AgentRun, out.agent_run_id).log)

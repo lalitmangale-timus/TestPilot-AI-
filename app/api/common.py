@@ -62,6 +62,12 @@ def ser_run(r: Run, brief: bool = False) -> dict:
          "start_url": cfg.get("start_url"), "mode": cfg.get("mode"), "created_at": iso(r.created_at),
          "started_at": iso(r.started_at), "finished_at": iso(r.finished_at), "counts": r.counts or {},
          "error": r.error, "cancel_requested": r.cancel_requested, "attempt": r.attempt, "schedule_id": r.schedule_id}
+    from app.services.run_outcome import derive_outcome, reconcile_cases, scope_summary
+    counts = r.counts or {}
+    d["outcome"], d["outcome_reasons"] = derive_outcome(r.status, counts)
+    d["scope"] = {**scope_summary(counts), "max_pages": cfg.get("max_pages"), "max_depth": cfg.get("max_depth"),
+                  "max_duration_s": cfg.get("max_duration_s")}
+    d["executions"] = reconcile_cases(counts)
     if not brief:
         safe_cfg = dict(cfg)
         d["config"] = safe_cfg

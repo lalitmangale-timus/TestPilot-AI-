@@ -1,5 +1,6 @@
 import { Download, FileText } from "lucide-react";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { RequireProject } from "../components/pickers";
 import { Badge, Button, Card, EmptyState, Field, Notice, PageHeader, Select, Table, Td, useToast } from "../components/ui";
 import { api } from "../lib/api";
@@ -16,9 +17,10 @@ export default function Reports() {
   const toast = useToast();
   const runs = useApi<Paged<Run>>(projectId ? `projects/${projectId}/runs?page_size=100` : null, [projectId]);
   const list = useApi<{ items: Report[] }>(projectId ? `projects/${projectId}/reports` : null, [projectId]);
-  const [f, setF] = useState({ format: "pdf", template: "technical", run_id: "" });
+  const [params] = useSearchParams();
+  const [f, setF] = useState({ format: "pdf", template: "technical", run_id: params.get("run") || "" });
   const [busy, setBusy] = useState(false);
-  const runId = f.run_id || String(runs.data?.items.find((r) => r.status === "completed")?.id || "");
+  const runId = f.run_id || String(runs.data?.items.find((r) => ["completed", "partial"].includes(r.status))?.id || "");
   const create = async () => {
     setBusy(true);
     try {

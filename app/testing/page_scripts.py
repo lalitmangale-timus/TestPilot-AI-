@@ -35,6 +35,19 @@ function __tpVisible(el) {
   return r.width > 0 && r.height > 0;
 }
 function __tpText(el) { return (el.innerText || el.textContent || el.getAttribute('aria-label') || el.value || '').trim().replace(/\s+/g, ' ').slice(0, 120); }
+// Approximate accessible name (aria-label > aria-labelledby > visible text > title/alt/value), untruncated up to 300
+// chars so role locators with exact names match the element instead of failing on shortened display text.
+function __tpName(el) {
+  const norm = (s) => (s || '').trim().replace(/\s+/g, ' ');
+  const al = norm(el.getAttribute('aria-label'));
+  if (al) return al.slice(0, 300);
+  const lb = el.getAttribute('aria-labelledby');
+  if (lb) { const t = norm(lb.split(/\s+/).map(id => { const n = document.getElementById(id); return n ? n.textContent : ''; }).join(' ')); if (t) return t.slice(0, 300); }
+  const txt = norm(el.innerText || el.textContent);
+  if (txt) return txt.slice(0, 300);
+  const img = el.querySelector && el.querySelector('img[alt]');
+  return norm(el.getAttribute('title') || (img && img.getAttribute('alt')) || el.value).slice(0, 300);
+}
 function __tpHasLabel(el) {
   if (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('title')) return true;
   if (el.id && document.querySelector(`label[for="${el.id.replace(/"/g, '\\"')}"]`)) return true;
@@ -45,12 +58,12 @@ function __tpHasLabel(el) {
 INVENTORY_JS = "() => {" + SELECTOR_HELPER + r"""
   const cap = (arr, n) => arr.slice(0, n);
   const links = cap([...document.querySelectorAll('a[href]')].map(a => ({
-    href: a.href, raw: a.getAttribute('href'), text: __tpText(a), selector: __tpSel(a),
+    href: a.href, raw: a.getAttribute('href'), text: __tpText(a), name: __tpName(a), selector: __tpSel(a),
     in_nav: !!a.closest('nav,[role=navigation],header'), rel: a.rel || '', target: a.target || '',
     visible: __tpVisible(a)
   })), 400);
   const buttons = cap([...document.querySelectorAll('button,[role=button],input[type=submit],input[type=button],input[type=reset]')].map(b => ({
-    selector: __tpSel(b), text: __tpText(b), type: (b.getAttribute('type') || (b.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase(),
+    selector: __tpSel(b), text: __tpText(b), name: __tpName(b), type: (b.getAttribute('type') || (b.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase(),
     role: b.getAttribute('role') || '', in_form: !!(b.form || b.closest('form')), tag: b.tagName.toLowerCase(),
     aria_expanded: b.getAttribute('aria-expanded'), aria_controls: b.getAttribute('aria-controls'),
     aria_haspopup: b.getAttribute('aria-haspopup'), disabled: !!b.disabled, visible: __tpVisible(b)
@@ -67,7 +80,7 @@ INVENTORY_JS = "() => {" + SELECTOR_HELPER + r"""
     submit_text: (() => { const s = f.querySelector('[type=submit],button:not([type])'); return s ? __tpText(s) : ''; })()
   })), 30);
   const sel = (q, n, f) => cap([...document.querySelectorAll(q)].map(f || (e => ({ selector: __tpSel(e), text: __tpText(e), visible: __tpVisible(e) }))), n);
-  const tabs = sel('[role=tab]', 50, e => ({ selector: __tpSel(e), text: __tpText(e), selected: e.getAttribute('aria-selected'), controls: e.getAttribute('aria-controls'), visible: __tpVisible(e) }));
+  const tabs = sel('[role=tab]', 50, e => ({ selector: __tpSel(e), text: __tpText(e), name: __tpName(e), selected: e.getAttribute('aria-selected'), controls: e.getAttribute('aria-controls'), visible: __tpVisible(e) }));
   const dialogs = sel('[role=dialog],[role=alertdialog],dialog', 20, e => ({ selector: __tpSel(e), label: e.getAttribute('aria-label') || '', visible: __tpVisible(e) }));
   const details = sel('details > summary', 30);
   const selects = sel('select', 30, e => ({ selector: __tpSel(e), options: [...e.options].slice(0, 20).map(o => o.value), has_label: __tpHasLabel(e), visible: __tpVisible(e) }));

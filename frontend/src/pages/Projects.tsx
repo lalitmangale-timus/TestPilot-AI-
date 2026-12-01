@@ -1,6 +1,7 @@
 import { Globe, KeyRound, Plus, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { useState } from "react";
-import { Badge, Button, Card, Checkbox, EmptyState, ErrorBox, Field, Input, Modal, Notice, PageHeader, RunStatus, Select, Table, Td, Textarea, useToast } from "../components/ui";
+import { useNavigate } from "react-router-dom";
+import { Badge, Button, Card, Checkbox, EmptyState, ErrorBox, Field, Input, Notice, PageHeader, RunStatus, Select, Table, Td, useToast } from "../components/ui";
 import { api } from "../lib/api";
 import { useApp } from "../lib/app-state";
 import { fmtDate } from "../lib/format";
@@ -8,27 +9,13 @@ import { useApi } from "../lib/hooks";
 import type { Project } from "../lib/types";
 
 export default function Projects() {
-  const { projects, refreshProjects, setProjectId, projectId, can } = useApp();
-  const toast = useToast();
-  const [creating, setCreating] = useState(false);
-  const [form, setForm] = useState({ name: "", description: "" });
-  const [error, setError] = useState<string | null>(null);
-  const create = async () => {
-    setError(null);
-    try {
-      const p = await api<Project>("projects", { body: form });
-      await refreshProjects();
-      setProjectId(p.id);
-      setCreating(false);
-      setForm({ name: "", description: "" });
-      toast("success", "Project created");
-    } catch (e) { setError((e as Error).message); }
-  };
+  const { projects, setProjectId, projectId, can } = useApp();
+  const nav = useNavigate();
   const current = projects.find((p) => p.id === projectId);
   return (
     <>
       <PageHeader title="Projects" description="Each project owns its authorized websites, members, runs, test cases and defects."
-        actions={can("project.create") && <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>New project</Button>} />
+        actions={can("project.create") && <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => nav("/onboarding")}>New project</Button>} />
       {projects.length ? (
         <Card>
           <Table head={["Project", "Websites", "Last run", "Runs", "Open defects", ""]}>
@@ -43,16 +30,8 @@ export default function Projects() {
             ))}
           </Table>
         </Card>
-      ) : <EmptyState title="No projects yet">Create a project to begin.</EmptyState>}
+      ) : <EmptyState title="No projects yet" action={can("project.create") && <Button variant="primary" onClick={() => nav("/onboarding")}>Get started</Button>}>Create a project to begin.</EmptyState>}
       {current && <ProjectDetail project={current} />}
-      <Modal open={creating} onClose={() => setCreating(false)} title="New project"
-        footer={<><Button onClick={() => setCreating(false)}>Cancel</Button><Button variant="primary" onClick={create} disabled={form.name.length < 2}>Create</Button></>}>
-        <div className="space-y-3">
-          <Field label="Name" htmlFor="pname"><Input id="pname" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
-          <Field label="Description"><Textarea rows={3} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>
-          <ErrorBox error={error} />
-        </div>
-      </Modal>
     </>
   );
 }

@@ -112,6 +112,20 @@ def collect(db: Session, project: Project, run: Run | None, template: str = "tec
     limitations = list((summary.get("report") or {}).get("limitations") or [])
     if run and (run.counts or {}).get("crawl_capped"):
         limitations.insert(0, f"Crawl capped by {', '.join((run.counts or {}).get('cap_reasons') or ['limits'])}; coverage is partial.")
+    outcome = run.status if run else None
+    if run:
+        from app.services.run_outcome import derive_outcome, reconcile_cases
+        outcome, reasons = derive_outcome(run.status, run.counts or {})
+        for i, rr in enumerate(reasons):
+            limitations.insert(i, f"Incomplete {rr['stage']}: {rr['message']}")
+        rec = reconcile_cases(run.counts or {})
+        if rec["planned"]:
+            limitations.append(f"Test runs: {rec['pass_fail']} pass/fail outcomes of {rec['planned']} planned; "
+                               f"{rec['not_executed']} not executed, {rec['blocked']} blocked, {rec['manual']} need manual verification.")
+        auto = (run.counts or {}).get("automation_errors") or rec["failure_kinds"].get("automation")
+        if auto:
+            limitations.append(f"{auto} failed test(s) were automation problems (element could not be located); "
+                               "they are inconclusive and not reported as website defects.")
     for s in (summary.get("skipped_checks") or [])[:15]:
         limitations.append(f"Not tested: {s['check']} ({s['reason']})")
     branding = org.branding or {}
@@ -121,7 +135,7 @@ def collect(db: Session, project: Project, run: Run | None, template: str = "tec
                                                                        "logo_evidence_id": branding.get("logo_evidence_id"),
                                                                        "report_title": branding.get("report_title")},
         "project": {"id": project.id, "name": project.name, "description": project.description},
-        "run": ({"id": run.id, "status": run.status, "trigger": run.trigger, "started_at": _iso(run.started_at),
+        "run": ({"id": run.id, "status": outcome, "trigger": run.trigger, "started_at": _iso(run.started_at),
                  "finished_at": _iso(run.finished_at), "counts": run.counts, "error": run.error} if run else None),
         "scope": {"start_url": cfg.get("start_url"), "allowed_origins": cfg.get("allowed_origins"), "mode": cfg.get("mode"),
                   "max_pages": cfg.get("max_pages"), "max_depth": cfg.get("max_depth"), "excluded_patterns": cfg.get("excluded_patterns")},

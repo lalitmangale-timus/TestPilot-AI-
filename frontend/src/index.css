@@ -55,3 +55,17 @@ body { background: var(--bg); color: var(--text); font-family: var(--font-sans);
 .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Live scan motion: subtle and disabled for reduced-motion users (rule above). */
+@keyframes tp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@keyframes tp-ring { 0% { r: 7; opacity: .7; } 100% { r: 16; opacity: 0; } }
+@keyframes tp-spin { to { transform: rotate(360deg); } }
+@keyframes tp-pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: scale(1); } }
+.tp-pulse { animation: tp-pulse 1.4s ease-in-out infinite; }
+.tp-spin { animation: tp-spin 1.6s linear infinite; }
+.tp-node { animation: tp-pop 280ms ease-out both; transform-box: fill-box; transform-origin: center; }
+.tp-ring { animation: tp-ring 1.4s ease-out infinite; }
+@keyframes tp-fade { from { opacity: 0; } to { opacity: 1; } }
+.tp-fade { animation: tp-fade 300ms ease-out both; }
+@keyframes tp-ping { 75%, 100% { transform: scale(2.2); opacity: 0; } }
+.tp-ping { animation: tp-ping 1.6s cubic-bezier(0, 0, .2, 1) infinite; }

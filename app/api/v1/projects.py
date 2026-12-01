@@ -287,8 +287,13 @@ def rerun(run_id: int, request: Request, db: Session = Depends(get_db), cu: Curr
 @router.get("/runs/{run_id}/events")
 async def run_events(run_id: int, request: Request, after: int = 0, stream: bool = Query(False),
                      db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
-    """Run events. `stream=true` returns Server-Sent Events; otherwise JSON events after `after`."""
+    """Run events. `stream=true` returns Server-Sent Events; otherwise JSON events after `after`.
+    A reconnecting EventSource sends Last-Event-ID; the stream resumes after it so events are not replayed."""
     run_for(db, cu, run_id)
+    try:
+        after = max(after, int(request.headers.get("last-event-id") or 0))
+    except ValueError:
+        pass
 
     def fetch(since: int, limit: int = 500):
         with SessionLocal() as s:
@@ -357,6 +362,67 @@ def run_pages(run_id: int, db: Session = Depends(get_db), cu: CurrentUser = Depe
                       for p in pages],
             "edges": edges, "external_links": external, "states": states, "inventory_totals": totals,
             "capped": (run.counts or {}).get("crawl_capped"), "cap_reasons": (run.counts or {}).get("cap_reasons", [])}
+
+
+@router.get("/runs/{run_id}/insights")
+def run_insights(run_id: int, db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+    """Aggregates for the Results view, computed from persisted records only."""
+    from app.models import Finding, Occurrence, TestExecution
+    from app.crawler.crawler import path_key
+    run, _ = run_for(db, cu, run_id)
+    occ = db.execute(select(Occurrence.finding_id, Occurrence.page_url, Occurrence.browser, Occurrence.viewport,
+                            Occurrence.evidence_ids).where(Occurrence.run_id == run.id)).all()
+    fids = {o.finding_id for o in occ}
+    findings = {f.id: f for f in db.scalars(select(Finding).where(Finding.id.in_(fids)))} if fids else {}
+    matrix: dict[tuple[str, str], set] = {}
+    gallery: dict[int, dict] = {}
+    by_sev: dict[str, dict[str, int]] = {}
+    for o in occ:
+        f = findings.get(o.finding_id)
+        if not f:
+            continue
+        try:
+            page = path_key(o.page_url) if o.page_url else "(site-wide)"
+        except Exception:  # noqa: BLE001
+            page = o.page_url or "(site-wide)"
+        matrix.setdefault((page, f.category), set()).add(f.id)
+        if o.evidence_ids and f.id not in gallery:
+            gallery[f.id] = {"finding_id": f.id, "key": f.key, "title": f.title, "severity": f.severity, "category": f.category,
+                             "source": f.source, "page": page, "browser": o.browser, "viewport": o.viewport,
+                             "evidence_id": o.evidence_ids[0]}
+    for f in findings.values():
+        by_sev.setdefault(f.source or "deterministic", {})
+        by_sev[f.source or "deterministic"][f.severity] = by_sev[f.source or "deterministic"].get(f.severity, 0) + 1
+    sev_rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, "Informational": 4}
+    gal = sorted(gallery.values(), key=lambda g: (sev_rank.get(g["severity"], 9), g["finding_id"]))[:24]
+    # device coverage: audits (screenshots) and functional executions per browser x viewport
+    shots = db.execute(select(Evidence.browser, Evidence.viewport, func.count()).where(
+        Evidence.run_id == run.id, Evidence.kind == "screenshot").group_by(Evidence.browser, Evidence.viewport)).all()
+    execs = db.execute(select(TestExecution.browser, TestExecution.viewport, TestExecution.status, func.count()).where(
+        TestExecution.run_id == run.id).group_by(TestExecution.browser, TestExecution.viewport, TestExecution.status)).all()
+    kinds = db.execute(select(TestExecution.failure_kind, func.count()).where(
+        TestExecution.run_id == run.id, TestExecution.status == "Failed").group_by(TestExecution.failure_kind)).all()
+    devices: dict[str, dict] = {}
+    for b, v, n in shots:
+        if b or v:
+            devices.setdefault(f"{b} {v}".strip(), {"browser": b, "viewport": v, "screenshots": 0, "executions": {}})["screenshots"] += n
+    for b, v, st, n in execs:
+        d = devices.setdefault(f"{b} {v}".strip(), {"browser": b, "viewport": v, "screenshots": 0, "executions": {}})
+        d["executions"][st] = d["executions"].get(st, 0) + n
+    # milestones: first event of each stage plus the final event (genuine timestamps)
+    ms_rows = db.execute(select(RunEvent.seq, RunEvent.type, RunEvent.message, RunEvent.data, RunEvent.created_at).where(
+        RunEvent.run_id == run.id, RunEvent.type.in_(["stage", "done", "error"])).order_by(RunEvent.seq)).all()
+    milestones, seen = [], set()
+    for seq, typ, msg, data, at in ms_rows:
+        key = (data or {}).get("stage") if typ == "stage" else typ
+        if key in seen:
+            continue
+        seen.add(key)
+        milestones.append({"seq": seq, "type": typ, "stage": key, "message": msg, "at": iso(at)})
+    return {"matrix": [{"page": p, "category": c, "count": len(ids)} for (p, c), ids in sorted(matrix.items())],
+            "gallery": gal, "by_source_severity": by_sev, "devices": list(devices.values()),
+            "failure_kinds": {(k or "unclassified"): n for k, n in kinds}, "milestones": milestones,
+            "findings_total": len(findings)}
 
 
 @router.get("/pages/{page_id}/elements")

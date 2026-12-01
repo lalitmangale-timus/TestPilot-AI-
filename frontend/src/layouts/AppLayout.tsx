@@ -1,8 +1,8 @@
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Accessibility, Activity, Bot, Bug, ChevronLeft, ChevronRight, ClipboardList, Eye, FileText, FlaskConical, FolderKanban, Gauge,
-  GitCompareArrows, History, LayoutDashboard, ListChecks, LogOut, Menu, Monitor, Moon, Network, PlayCircle, Plug, PlusCircle, Settings,
-  Sun, SunMoon, Users, X,
+  Accessibility, Activity, BarChart3, Bot, Bug, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, Eye, FileText, FlaskConical, FolderKanban, Gauge,
+  GitCompareArrows, History, LayoutDashboard, ListChecks, LogOut, Menu, Monitor, Moon, Network, PlayCircle, Plug, Rocket, Settings,
+  Sun, SunMoon, Users, Wrench, X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
@@ -10,38 +10,41 @@ import { cx, Select } from "../components/ui";
 import { api } from "../lib/api";
 import { useApp } from "../lib/app-state";
 
-export const NAV = [
-  { group: "Workspace", items: [
+type NavItem = { to: string; label: string; icon: typeof Activity; perm?: string; tip?: string };
+
+/** Primary journey: create project -> start scan -> watch live -> results -> issues -> report. */
+export const NAV: { group: string; advanced?: boolean; items: NavItem[] }[] = [
+  { group: "Main", items: [
     { to: "/", label: "Overview", icon: LayoutDashboard },
-    { to: "/assessments/new", label: "New Assessment", icon: PlusCircle },
     { to: "/projects", label: "Projects", icon: FolderKanban },
+    { to: "/scan/new", label: "Start Scan", icon: Rocket, perm: "run.create" },
+    { to: "/live", label: "Live Scan", icon: PlayCircle },
+    { to: "/results", label: "Results", icon: BarChart3 },
+    { to: "/issues", label: "Issues", icon: Bug },
+    { to: "/reports", label: "Reports", icon: FileText },
+    { to: "/settings", label: "Settings", icon: Settings },
   ] },
-  { group: "Testing", items: [
-    { to: "/discovery", label: "Website Discovery", icon: Network },
+  { group: "Advanced Tools", advanced: true, items: [
+    { to: "/discovery", label: "Site Mapping", icon: Network, tip: "Pages and links found by the crawler" },
     { to: "/plans", label: "Test Plans", icon: ClipboardList },
     { to: "/cases", label: "Test Cases", icon: ListChecks },
-    { to: "/live", label: "Live Execution", icon: PlayCircle },
-    { to: "/functional", label: "Functional Testing", icon: FlaskConical },
-    { to: "/responsive", label: "Responsive Testing", icon: Monitor },
-    { to: "/visual", label: "Visual Intelligence", icon: Eye },
+    { to: "/functional", label: "Function Checks", icon: FlaskConical, tip: "Functional test executions" },
+    { to: "/responsive", label: "Device Testing", icon: Monitor, tip: "Responsive layout checks per viewport" },
+    { to: "/visual", label: "Visual Review", icon: Eye, tip: "Screenshots and baseline comparison" },
+    { to: "/agents", label: "AI Agents", icon: Bot },
+    { to: "/regression", label: "Compare Runs", icon: GitCompareArrows },
+    { to: "/history", label: "Past Scans", icon: History },
     { to: "/accessibility", label: "Accessibility", icon: Accessibility },
     { to: "/performance", label: "Performance", icon: Gauge },
-  ] },
-  { group: "Quality", items: [
-    { to: "/defects", label: "Defect Management", icon: Bug },
-    { to: "/agents", label: "AI Agents", icon: Bot },
-    { to: "/regression", label: "Regression Testing", icon: GitCompareArrows },
-    { to: "/history", label: "Test History", icon: History },
-    { to: "/reports", label: "Reports", icon: FileText },
-  ] },
-  { group: "Administration", items: [
     { to: "/integrations", label: "Integrations", icon: Plug },
-    { to: "/users", label: "User Management", icon: Users },
-    { to: "/settings", label: "Settings", icon: Settings },
+    { to: "/users", label: "User Management", icon: Users, perm: "users.manage" },
   ] },
 ];
 
-const LABELS: Record<string, string> = Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.to, i.label])));
+const LABELS: Record<string, string> = {
+  ...Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.to, i.label]))),
+  "/scan": "Start Scan", "/defects": "Issues", "/onboarding": "Get started", "/assessments/new": "Start Scan", "/assessments": "Scans",
+};
 
 function Breadcrumbs() {
   const { pathname } = useLocation();
@@ -50,6 +53,8 @@ function Breadcrumbs() {
   let acc = "";
   for (const p of parts) {
     acc += "/" + p;
+    const label = LABELS[acc];
+    if (label && crumbs[crumbs.length - 1].label === label) { crumbs[crumbs.length - 1].to = acc; continue; }
     crumbs.push({ to: acc, label: LABELS[acc] || (p === "assessments" ? "Assessments" : /^\d+$/.test(p) ? `#${p}` : p.charAt(0).toUpperCase() + p.slice(1)) });
   }
   return (
@@ -65,13 +70,32 @@ function Breadcrumbs() {
 }
 
 function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
+  const { can } = useApp();
+  const { pathname, search } = useLocation();
+  const advancedActive = NAV.some((g) => g.advanced && g.items.some((i) => pathname.startsWith(i.to)));
+  const [open, setOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem("tp-adv-open") === "1"; } catch { return false; }
+  });
+  const toggleAdv = () => setOpen((o) => { try { localStorage.setItem("tp-adv-open", o ? "0" : "1"); } catch { /* ignore */ } return !o; });
+  // keep the selected run when moving between run-centric pages
+  const run = new URLSearchParams(search).get("run");
+  const RUN_PAGES = ["/live", "/results", "/issues", "/reports", "/functional", "/responsive", "/visual", "/accessibility", "/performance", "/discovery", "/agents"];
+  const href = (to: string) => (run && RUN_PAGES.includes(to) ? `${to}?run=${run}` : to);
   return (
     <nav aria-label="Main" className="scroll-thin flex-1 overflow-y-auto px-2 py-3">
-      {NAV.map((g) => (
+      {NAV.map((g) => {
+        const show = !g.advanced || open || advancedActive || collapsed;
+        return (
         <div key={g.group} className="mb-3">
-          {!collapsed && <div className="px-2.5 pb-1 text-[11px] font-medium tracking-wide text-[var(--muted)] uppercase">{g.group}</div>}
-          {g.items.map((it) => (
-            <NavLink key={it.to} to={it.to} end={it.to === "/"} onClick={onNavigate} title={collapsed ? it.label : undefined}
+          {!collapsed && (g.advanced ? (
+            <button onClick={toggleAdv} aria-expanded={show} className="flex w-full items-center justify-between rounded px-2.5 pb-1 text-[11px] font-medium tracking-wide text-[var(--muted)] uppercase hover:text-[var(--text)]">
+              <span className="flex items-center gap-1.5"><Wrench className="size-3" aria-hidden />{g.group}</span>
+              <ChevronDown className={cx("size-3.5 transition-transform", show && "rotate-180")} aria-hidden />
+            </button>
+          ) : <div className="sr-only">{g.group}</div>)}
+          {collapsed && g.advanced && <div className="mx-auto my-2 h-px w-8 bg-[var(--border)]" aria-hidden />}
+          {show && g.items.filter((it) => !it.perm || can(it.perm)).map((it) => (
+            <NavLink key={it.to} to={href(it.to)} end={it.to === "/"} onClick={onNavigate} title={collapsed ? it.label : it.tip}
               className={({ isActive }) => cx("flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors",
                 isActive ? "bg-[var(--accent-soft)] font-medium text-[var(--accent)]" : "text-[var(--muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]",
                 collapsed && "justify-center")}>
@@ -80,7 +104,8 @@ function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: (
             </NavLink>
           ))}
         </div>
-      ))}
+        );
+      })}
     </nav>
   );
 }

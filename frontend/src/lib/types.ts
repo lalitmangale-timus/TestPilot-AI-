@@ -8,7 +8,17 @@ export interface Run {
   id: number; project_id: number; project_name?: string; status: string; stage: string; trigger: string; start_url: string;
   mode: string; created_at: string; started_at?: string; finished_at?: string; counts: Counts; error?: string | null;
   cancel_requested: boolean; config?: Record<string, any>; summary?: Record<string, any>; attempt?: number;
+  /** Honest outcome: a "completed" run whose selected stages were cut short is "partial". */
+  staging_auth_configured?: boolean;
+  outcome?: string; outcome_reasons?: { stage: string; kind: string; message: string }[];
+  scope?: { discovered: number; crawled: number; failed: number; excluded: number; limit_skipped: number; cap_reasons: string[];
+    max_pages?: number; max_depth?: number; max_duration_s?: number };
+  executions?: { planned: number | null; passed: number; failed: number; blocked: number; skipped: number; not_executed: number;
+    manual: number; terminal: number; pass_fail: number; started: number | null; unaccounted: number | null; reconciled: boolean;
+    failure_kinds: Record<string, number>; not_executed_reasons: Record<string, number> };
 }
+
+export interface StageState { status: string; reason?: string; [k: string]: unknown }
 
 export interface Website { id: number; origin: string; environment: string; authorized: boolean; authorized_at?: string; authorization_note: string }
 export interface Project {

@@ -400,3 +400,58 @@ def test_audit_log_records_sensitive_actions(admin):
     actions = {l["action"] for l in logs}
     assert {"user.register", "project.create", "website.authorize", "run.create", "finding.update", "report.create"} <= actions
     assert not any("s3cret" in json.dumps(l) for l in logs)
+
+
+def test_run_outcome_insights_and_graph_events(admin, completed_run):
+    run = admin.get(f"/api/v1/runs/{completed_run}").json()
+    assert run["outcome"] == "completed" and run["outcome_reasons"] == []
+    e = run["executions"]
+    assert e["reconciled"] and e["terminal"] == e["planned"]
+    assert e["passed"] + e["failed"] + e["blocked"] + e["skipped"] + e["not_executed"] + e["manual"] == e["planned"]
+    stages = run["counts"]["stages"]
+    assert stages["discovery"]["status"] == "completed" and stages["report"]["status"] == "completed"
+    assert stages["vision"]["status"] == "skipped" and stages["vision"]["reason"]
+    assert run["scope"]["crawled"] >= 3
+    ins = admin.get(f"/api/v1/runs/{completed_run}/insights").json()
+    assert ins["matrix"] and ins["devices"] and ins["milestones"][-1]["type"] == "done"
+    assert all(g["evidence_id"] for g in ins["gallery"])
+    # crawl events carry genuine discovery edges: every child's parent is a crawled page
+    events = admin.get(f"/api/v1/runs/{completed_run}/events").json()["events"]
+    crawled = {ev["data"]["url"] for ev in events if ev["type"] == "page" and ev["data"].get("state") == "crawled"}
+    children = [(ev["data"]["url"], ch["url"]) for ev in events if ev["type"] == "page" for ch in ev["data"].get("children", [])]
+    assert children and all(parent in crawled for parent, _ in children)
+
+
+def test_sse_resumes_after_last_event_id(admin, completed_run):
+    with admin.c.stream("GET", f"/api/v1/runs/{completed_run}/events?stream=true", headers={"Last-Event-ID": "3"}) as r:
+        body = b"".join(r.iter_bytes()).decode()
+    ids = [int(line[4:]) for line in body.splitlines() if line.startswith("id: ")]
+    assert ids and min(ids) == 4 and len(ids) == len(set(ids))
+
+
+def test_custom_urls_must_stay_in_scope():
+    import pytest as _pt
+    from pydantic import ValidationError
+    from app.schemas.assessment import AssessmentConfig
+    cfg = AssessmentConfig(start_url="https://example.com/", seed_urls=["https://example.com/a", "https://example.com/a", ""])
+    assert cfg.seed_urls == ["https://example.com/a"]
+    with _pt.raises(ValidationError):
+        AssessmentConfig(start_url="https://example.com/", seed_urls=["https://evil.example.net/x"])
+
+
+def test_agents_status_and_pause(admin):
+    r = admin.get("/api/v1/ai/agents").json()
+    ids = [a["agent_id"] for a in r["items"]]
+    assert len(ids) == len(set(ids)) == 9 and ids[0] == "AGT-101"
+    exe = next(a for a in r["items"] if a["agent"] == "execution")
+    assert not exe["pausable"] and not exe["uses_ai"]
+    assert admin.put("/api/v1/ai/agents/execution", json={"enabled": False}).status_code == 409
+    if not r["providers"]:
+        assert admin.put("/api/v1/ai/agents/planning", json={"enabled": False}).status_code == 409
+        pr = admin.post("/api/v1/ai/providers", json={"name": "pause-test", "kind": "ollama", "model": "m", "enabled": False})
+        assert pr.status_code == 201, pr.text
+    assert admin.put("/api/v1/ai/agents/planning", json={"enabled": False}).json()["paused"] is True
+    assert next(a for a in admin.get("/api/v1/ai/agents").json()["items"] if a["agent"] == "planning")["paused"]
+    admin.put("/api/v1/ai/agents/planning", json={"enabled": True})
+    assert not next(a for a in admin.get("/api/v1/ai/agents").json()["items"] if a["agent"] == "planning")["paused"]
+    assert admin.put("/api/v1/ai/agents/nope", json={"enabled": True}).status_code == 404

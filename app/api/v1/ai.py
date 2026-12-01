@@ -162,6 +162,61 @@ def agent_runs(pg: Page = Depends(), agent: str | None = None, project_id: int |
     return res
 
 
+# The execution agent is the deterministic test runner; pausing it would silently drop tests,
+# so it is controlled by the scan's "Function checks" selection instead.
+NOT_PAUSABLE = {"execution": "Core test runner (no AI). Turn off Function checks in Start Scan instead."}
+
+
+class AgentStateIn(BaseModel):
+    enabled: bool
+
+
+def _paused(providers: list[AIProvider], agent: str) -> bool:
+    return bool(providers) and all((p.agents_enabled or {}).get(agent, True) is False for p in providers)
+
+
+@router.get("/ai/agents")
+def agent_status(db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+    """Per-agent state from real records: paused flag, provider availability and latest recorded call."""
+    providers = db.scalars(select(AIProvider).where(AIProvider.org_id == cu.org.id)).all()
+    live = [p for p in providers if p.enabled and p.model]
+    ids = accessible_project_ids(db, cu)
+    stats = {(a, s): n for a, s, n in db.execute(select(AgentRun.agent, AgentRun.status, func.count())
+                                                   .where(AgentRun.project_id.in_(ids)).group_by(AgentRun.agent, AgentRun.status)).all()}
+    items = []
+    for i, a in enumerate(AGENTS):
+        last = db.scalar(select(AgentRun).where(AgentRun.project_id.in_(ids), AgentRun.agent == a).order_by(AgentRun.id.desc()).limit(1))
+        calls = {s: n for (ag, s), n in stats.items() if ag == a}
+        items.append({
+            "agent": a, "agent_id": f"AGT-{101 + i}", "paused": _paused(providers, a),
+            "pausable": a not in NOT_PAUSABLE and bool(providers), "not_pausable_reason": NOT_PAUSABLE.get(a)
+            or (None if providers else "Add an AI provider first; without one this agent uses its rule-based fallback."),
+            "uses_ai": a != "execution", "provider_ready": bool(live),
+            "calls": sum(calls.values()), "succeeded": calls.get("succeeded", 0),
+            "fallback": calls.get("fallback", 0) + calls.get("failed_fallback", 0), "failed": calls.get("failed_fallback", 0),
+            "last": ({"status": last.status, "at": iso(last.created_at), "latency_ms": last.latency_ms, "model": last.model,
+                      "provider_kind": last.provider_kind, "run_id": last.run_id, "error": (last.error or "")[:200]} if last else None),
+        })
+    return {"items": items, "providers": len(providers), "providers_ready": len(live)}
+
+
+@router.put("/ai/agents/{agent}")
+def set_agent_state(agent: str, body: AgentStateIn, request: Request, db: Session = Depends(get_db),
+                    cu: CurrentUser = Depends(require_perm("ai.manage"))):
+    if agent not in AGENTS:
+        raise HTTPException(404, "Unknown agent.")
+    if agent in NOT_PAUSABLE:
+        raise HTTPException(409, NOT_PAUSABLE[agent])
+    providers = db.scalars(select(AIProvider).where(AIProvider.org_id == cu.org.id)).all()
+    if not providers:
+        raise HTTPException(409, "Add an AI provider first.")
+    for p in providers:
+        p.agents_enabled = {**{a: True for a in AGENTS}, **(p.agents_enabled or {}), agent: body.enabled}  # reassign so JSON change is saved
+    audit(db, cu, "ai.agent.resume" if body.enabled else "ai.agent.pause", "agent", None, {"agent": agent}, request)
+    db.commit()
+    return {"agent": agent, "paused": not body.enabled, "applies_to": "scans started from now on"}
+
+
 @router.get("/ai/metrics")
 def ai_metrics(db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
     ids = accessible_project_ids(db, cu)

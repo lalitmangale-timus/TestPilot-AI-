@@ -432,7 +432,7 @@ def dashboard(project_id: int | None = None, db: Session = Depends(get_db), cu: 
     cat = dict(db.execute(select(Finding.category, func.count()).where(Finding.project_id.in_(ids)).group_by(Finding.category)).all())
     exec_status = dict(db.execute(select(TestExecution.status, func.count()).where(TestExecution.run_id.in_(run_ids)).group_by(TestExecution.status)).all()) if run_ids else {}
     cases = dict(db.execute(select(TestCase.source, func.count()).where(TestCase.project_id.in_(ids), TestCase.archived.is_(False)).group_by(TestCase.source)).all())
-    latest = db.scalars(runs_q.where(Run.status == "completed").order_by(Run.id.desc()).limit(1)).first() or         db.scalars(runs_q.where(Run.status.in_(["cancelled", "failed", "interrupted"])).order_by(Run.id.desc()).limit(1)).first()
+    latest = db.scalars(runs_q.where(Run.status.in_(["completed", "partial"])).order_by(Run.id.desc()).limit(1)).first() or         db.scalars(runs_q.where(Run.status.in_(["cancelled", "failed", "interrupted"])).order_by(Run.id.desc()).limit(1)).first()
     coverage = None
     if latest:
         pages = db.execute(select(PageRecord.crawl_state, func.count()).where(PageRecord.run_id == latest.id).group_by(PageRecord.crawl_state)).all()

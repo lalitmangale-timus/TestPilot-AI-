@@ -71,7 +71,12 @@ export function Card({ title, actions, children, className, subtitle }: { title?
   );
 }
 
+/** When a page is embedded as a tab (e.g. inside Results) its own title is hidden; actions stay available. */
+export const EmbeddedCtx = createContext(false);
+
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+  const embedded = useContext(EmbeddedCtx);
+  if (embedded) return actions ? <div className="mb-3 flex flex-wrap items-center justify-end gap-2">{actions}</div> : null;
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
       <div>
@@ -163,16 +168,38 @@ export const testStatusColor = (s: string) => (TEST_STYLE[s] || TEST_STYLE.Skipp
 
 const RUN_STYLE: Record<string, string> = {
   queued: "text-[var(--muted)]", running: "text-[var(--accent-2)]", completed: "text-emerald-600 dark:text-emerald-400",
+  partial: "text-amber-600 dark:text-amber-400",
   failed: "text-red-600 dark:text-red-400", cancelled: "text-amber-600 dark:text-amber-400", interrupted: "text-amber-600 dark:text-amber-400",
 };
-export function RunStatus({ status }: { status: string }) {
+const RUN_LABEL: Record<string, string> = { partial: "partial", completed: "complete" };
+export function RunStatus({ status, title }: { status: string; title?: string }) {
   return (
-    <Badge className={RUN_STYLE[status]}>
+    <Badge className={RUN_STYLE[status]} title={title || (status === "partial" ? "Some selected stages did not finish (for example, the time limit was reached)" : undefined)}>
       {status === "running" ? <Loader2 className="size-3 animate-spin" aria-hidden /> : status === "completed" ? <CheckCircle2 className="size-3" aria-hidden />
-        : status === "failed" ? <XCircle className="size-3" aria-hidden /> : <CircleDashed className="size-3" aria-hidden />}
-      {status}
+        : status === "failed" ? <XCircle className="size-3" aria-hidden /> : status === "partial" ? <AlertTriangle className="size-3" aria-hidden /> : <CircleDashed className="size-3" aria-hidden />}
+      {RUN_LABEL[status] || status}
     </Badge>
   );
+}
+
+/** Progress ring with a real numerator/denominator. Unknown denominator renders an indeterminate ring, never a guessed percentage. */
+export function ProgressRing({ value, total, size = 44, label }: { value: number; total: number | null | undefined; size?: number; label: string }) {
+  const r = (size - 6) / 2, c = 2 * Math.PI * r;
+  const known = typeof total === "number" && total > 0;
+  const frac = known ? Math.min(1, value / (total as number)) : 0.25;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={known ? `${label}: ${value} of ${total}` : `${label}: ${value}, total not known yet`}
+      className={known ? undefined : "tp-spin"}>
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--grid)" strokeWidth={5} />
+      <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--accent)" strokeWidth={5} strokeLinecap="round"
+        strokeDasharray={`${frac * c} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} style={{ transition: "stroke-dasharray 400ms ease" }} />
+    </svg>
+  );
+}
+
+/** Small info tooltip for technical terms (native title + accessible label). */
+export function Hint({ text }: { text: string }) {
+  return <span tabIndex={0} role="note" aria-label={text} title={text} className="ml-1 inline-flex cursor-help align-middle text-[var(--muted)]"><Info className="size-3.5" aria-hidden /></span>;
 }
 
 export function SourceBadge({ source }: { source: string }) {
