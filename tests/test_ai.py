@@ -78,7 +78,8 @@ async def test_agent_validation_failure_falls_back_and_is_labelled():
     calls = []
 
     def handler(req):
-        calls.append(1)
+        if req.url.path.endswith("/api/chat"):  # /api/ps telemetry requests are not inference calls
+            calls.append(1)
         return ollama_reply({"journeys": "not-a-list"})
     ctx = _ctx(handler)
     out = await AG.invoke(ctx, "discovery", "x", {"pages": []}, AG.DiscoveryOut, lambda: AG.fallback_discovery([]))

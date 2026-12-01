@@ -1,10 +1,11 @@
 import {
   Activity, AlertTriangle, Ban, Bug, Camera, CheckCircle2, CircleDashed, Clock, Copy, Download, FileSearch, Globe, Layers, Loader2, MonitorSmartphone,
-  RotateCcw, SlidersHorizontal, Smartphone, Tablet, Monitor, XCircle, Wrench,
+  Pause, Play, RotateCcw, SlidersHorizontal, Smartphone, Tablet, Monitor, XCircle, Wrench,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { CrawlGraph, GraphLegend, STATE_META, nodeKind, type GraphNode } from "../components/CrawlGraph";
+import { HardwareStrip, useHardware } from "../components/HardwarePanel";
 import { NoRuns, RequireProject, RunPicker, useRunSelection } from "../components/pickers";
 import { Badge, Button, Card, Hint, Input, Modal, Notice, PageHeader, ProgressRing, RunStatus, SeverityBadge, Tabs, cx, useToast } from "../components/ui";
 import { api, evidenceUrl } from "../lib/api";
@@ -139,6 +140,8 @@ export default function LiveExecution() {
     if (seen.current.has(e.seq)) return; // replayed after reconnect
     seen.current.add(e.seq);
     evs.current.push(e);
+    if (evs.current.length > 6000) evs.current.splice(0, 1000); // bounded client memory on very large scans
+    if (shots.current.length > 400) shots.current.splice(0, 100);
     const d = e.data || {};
     if (e.type === "page" && d.url) {
       const m = nodes.current;
@@ -212,6 +215,20 @@ export default function LiveExecution() {
   const latestShot = deviceShots[deviceShots.length - 1];
   const sel = selected ? nodes.current.get(selected) : null;
 
+  const hw = useHardware(isActive);
+  const jobsQ = (counts.jobs || {}) as Record<string, Record<string, number>>;
+  const queued = (jobsQ.exec?.pending || 0) + (jobsQ.audit?.pending || 0);
+  const inFlight = (jobsQ.exec?.leased || 0) + (jobsQ.audit?.leased || 0);
+  const resumable = ["partial", "paused", "interrupted"].includes(status) && !!(counts as any).checkpoint;
+  const pause = async () => {
+    try { await api(`runs/${runId}/pause`, { method: "POST" }); toast("info", "Pausing: running tests finish first, then the scan is saved"); } catch (e) { toast("error", (e as Error).message); }
+  };
+  const resume = async (more: boolean) => {
+    const cur = Number(r?.config?.max_duration_s || 600);
+    const body = more ? { max_duration_s: Math.min(259200, cur * 2), long_running: cur * 2 > 3600 ? true : undefined } : {};
+    try { await api(`runs/${runId}/resume`, { body }); toast("success", "Scan resumed from its checkpoint"); setLive(null); await run.reload(); setRunId(runId!); window.location.reload(); }
+    catch (e) { toast("error", (e as Error).message); }
+  };
   const cancel = async () => {
     if (!runId || !confirm("Cancel this scan? Work completed so far is kept.")) return;
     try { await api(`runs/${runId}/cancel`, { method: "POST" }); toast("info", "Cancellation requested"); void run.reload(); } catch (e) { toast("error", (e as Error).message); }
@@ -225,7 +242,12 @@ export default function LiveExecution() {
       <PageHeader title="Live scan"
         actions={<>
           {runs.length > 0 && <RunPicker runs={runs} runId={runId} onChange={setRunId} label="Scan" />}
-          {isActive && can("run.cancel") && <Button variant="danger" icon={<Ban className="size-4" />} onClick={cancel} disabled={r?.cancel_requested}>{r?.cancel_requested ? "Cancelling…" : "Cancel"}</Button>}
+          {status === "running" && can("run.cancel") && <Button icon={<Pause className="size-4" />} onClick={pause} title="Stop starting new tests; running ones finish; resume later">Pause</Button>}
+          {resumable && can("run.create") && <>
+            <Button variant="primary" icon={<Play className="size-4" />} onClick={() => resume(false)} title="Continue from the checkpoint; finished work is kept">Resume</Button>
+            <Button icon={<Play className="size-4" />} onClick={() => resume(true)} title="Continue with twice the time limit">Resume with more time</Button>
+          </>}
+          {(isActive || resumable) && can("run.cancel") && <Button variant="danger" icon={<Ban className="size-4" />} onClick={cancel} disabled={r?.cancel_requested && isActive}>{r?.cancel_requested && isActive ? "Cancelling…" : "Cancel"}</Button>}
           {!isActive && r && can("run.create") && <>
             <Button icon={<RotateCcw className="size-4" />} onClick={rerun} disabled={!!r.staging_auth_configured} title={r.staging_auth_configured ? "Scans with a staging login must be re-created with credentials" : undefined}>Rerun</Button>
             <Link to={`/scan/new?from=${r.id}`}><Button icon={<SlidersHorizontal className="size-4" />}>Adjust & rerun</Button></Link>
@@ -249,7 +271,7 @@ export default function LiveExecution() {
             <Notice tone="warning"><b>{outcome === "partial" ? "Partial scan." : "Not everything ran."}</b> {r.outcome_reasons.map((x) => x.message).join(" ")}</Notice>
           )}
           {r.error && <Notice tone="warning">{r.error}</Notice>}
-          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
             <Metric icon={<Globe className="size-4" />} label="Pages found" value={counts.pages_discovered ?? 0} sub="discovered in scope" hint="Pages found by following links. Not all are checked: the scope limit decides how many." />
             <Metric icon={<Globe className="size-4" />} label="Pages checked" value={<>{counts.pages_crawled ?? 0}{maxPages ? <span className="text-sm text-[var(--muted)]">/{maxPages}</span> : null}</>}
               ring={{ v: counts.pages_crawled ?? 0, t: maxPages }} sub={maxPages ? `scope limit ${maxPages} pages` : undefined} />
@@ -262,7 +284,10 @@ export default function LiveExecution() {
               ring={{ v: (counts.audits_done as number) ?? 0, t: (counts.audits_total as number) ?? null }} sub="page × browser × device audits" />
             <Metric icon={<Layers className="size-4" />} label="Coverage" value={<>{counts.pages_crawled ?? 0}<span className="text-sm text-[var(--muted)]"> of {counts.pages_discovered ?? "?"}</span></>}
               sub="found pages checked" hint="Share of discovered pages that were actually checked. A scope limit keeps this below 100% on purpose." />
+            <Metric icon={<Layers className="size-4" />} label="Queue" value={queued} sub={`${inFlight} running now`}
+              hint="Tests and audits waiting in the durable queue. They survive restarts and are picked up on resume." />
           </div>
+          {isActive && <HardwareStrip hw={hw.data} aiExpected={(r.config?.categories || []).includes("ai_analysis")} />}
           {isActive && active.current && (
             <p className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm" aria-live="polite">
               <Loader2 className="size-4 animate-spin text-[var(--accent)]" aria-hidden /><b>Now:</b> {active.current.action}

@@ -46,6 +46,28 @@ blocked by default): `$env:TESTPILOT_INTERNAL_ALLOWLIST="127.0.0.1:8765"` — `s
 
 **Scan outcome semantics.** A scan that hits its time limit before every selected stage finishes is recorded as `partial`, never `completed`. Every planned test run is stored with a status (including *Not executed* with a reason), so the outcome counts always add up. Execution reserves part of the time budget for selected audits. Failed tests are classified as a suspected site issue, an automation problem (element could not be located; not reported as a defect), or a browser/network problem. Runs recorded before this change get a derived `outcome` from the API.
 
+### Scan modes, large scans and resume
+
+| Mode | Default scope | Unique cases | AI |
+|------|---------------|--------------|----|
+| Quick Scan | 10 pages | up to 100 | none (CPU, rule-based) |
+| Smart Scan (recommended) | 50 pages | up to 1,000 | local GPU AI when a provider is enabled |
+| Deep Scan | 500 pages | up to 10,000 | local AI; long-running (4 h default), resumable |
+
+Limits are ceilings, never quotas: only cases backed by discovered elements are generated, deduplicated by scenario, and capped per URL pattern (e.g. `/product/{id}`). Start Scan shows a server preflight (scope, network safety, case/execution/audit ceilings, GPU and model, disk) before launch.
+
+Executions and audits run from a durable job table (`run_jobs`) with leases, heartbeats, idempotent keys and bounded exponential backoff for infrastructure failures only. Audits run alongside tests on their own workers. Budgets are separate: overall time per attempt, optional crawl/test/audit budgets, a per-test limit and per-AI-request timeout. When a budget runs out the scan is saved as **partial**; **Pause**, **Resume** (optionally with more time) and **Cancel** are on the Live Scan page. A worker restart marks the scan *interrupted*; resuming continues from the checkpoint without redoing finished work. Interrupted state-changing tests are never repeated automatically.
+
+Admin ceilings (environment): `TESTPILOT_HARD_MAX_PAGES` (5000), `TESTPILOT_HARD_MAX_CASES` (10000), `TESTPILOT_HARD_MAX_EXECUTIONS` (100000), `TESTPILOT_HARD_MAX_BROWSER_WORKERS` (8), `TESTPILOT_HARD_MAX_DURATION_S` (259200). Local AI concurrency: `TESTPILOT_AI_WORKERS` (default 1).
+
+### Hybrid CPU / GPU
+
+Browsers, crawling, DOM extraction, rule-based generation, accessibility/performance and reports run on the CPU. Local AI (planning, test generation, screenshot review, locator suggestions, defect analysis, reports) runs through Ollama, which places the model on the GPU when it fits. *Settings → AI & Hardware* and the Live Scan strip show real CPU/RAM (psutil), GPU name/VRAM/utilization/temperature (`nvidia-smi`, system-wide) and the measured GPU share of the loaded model (Ollama `/api/ps`). Per scan, *Advanced → AI processing* chooses Auto (GPU, CPU retry on GPU out-of-memory), GPU only, or CPU only. There is no automatic paid-cloud fallback. Validated AI outputs are cached by model, prompt/schema version and input hash.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\benchmark_hybrid.py --model qwen3.5:9b   # GPU vs CPU on the local fixture
+```
+
 ### Optional local AI (Ollama)
 
 ```powershell

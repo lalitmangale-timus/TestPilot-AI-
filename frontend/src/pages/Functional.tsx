@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { StackedProportion } from "../components/charts";
 import { NoRuns, RequireProject, RunPicker, useRunSelection } from "../components/pickers";
-import { Badge, Card, ErrorBox, Loading, Modal, PageHeader, Select, SourceBadge, Table, Td, TestStatusBadge, testStatusColor } from "../components/ui";
+import { Badge, Button, Card, ErrorBox, Loading, Modal, PageHeader, Select, SourceBadge, Table, Td, TestStatusBadge, testStatusColor } from "../components/ui";
 import { evidenceUrl } from "../lib/api";
 import { fmtMs } from "../lib/format";
 import { useApi } from "../lib/hooks";
@@ -9,12 +9,15 @@ import { TEST_STATUSES } from "../lib/types";
 
 interface Exec { id: number; case_id: number; case_key: string; title: string; category: string; source: string; status: string; reason: string; actual: string;
   expected: string; browser: string; viewport: string; duration_ms: number; attempts: number; step_results: { index: number; action: string; description: string; status: string; detail: string; duration_ms?: number }[];
-  evidence_ids: string[]; healing: { original: string; healed?: string; method: string; tried: unknown[] }[] }
+  evidence_ids: string[]; failure_kind?: string | null; healing: { original: string; healed?: string; method: string; tried: unknown[] }[] }
 
 export default function Functional() {
   const { runs, runId, setRunId, loading } = useRunSelection();
   const [status, setStatus] = useState("");
-  const d = useApi<{ counts: Record<string, number>; items: Exec[] }>(runId ? `runs/${runId}/executions${status ? `?status=${encodeURIComponent(status)}` : ""}` : null, [runId, status]);
+  const [page, setPage] = useState(1);
+  // server-side paging: large runs (10,000+ executions) are never loaded into the browser at once
+  const d = useApi<{ counts: Record<string, number>; items: Exec[]; total: number; page_size: number }>(runId ? `runs/${runId}/executions?page=${page}&page_size=200${status ? `&status=${encodeURIComponent(status)}` : ""}` : null, [runId, status, page]);
+  const pages = Math.max(1, Math.ceil((d.data?.total || 0) / 200));
   const [sel, setSel] = useState<Exec | null>(null);
   const total = Object.values(d.data?.counts || {}).reduce((a, b) => a + b, 0);
   return (
@@ -26,15 +29,23 @@ export default function Functional() {
           <Card title="Outcomes" subtitle={`${total} executions in this run`}>
             <StackedProportion data={TEST_STATUSES.map((s) => ({ name: s, value: d.data!.counts[s] || 0, color: testStatusColor(s) }))} />
           </Card>
-          <Card title="Executions" actions={<Select aria-label="Status filter" value={status} onChange={(e) => setStatus(e.target.value)} className="w-56"><option value="">All statuses</option>{TEST_STATUSES.map((s) => <option key={s}>{s}</option>)}</Select>}>
-            <Table head={["Case", "Title", "Source", "Status", "Browser / viewport", "Duration", "Reason"]}>
+          <Card title="Executions" actions={<Select aria-label="Status filter" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="w-56"><option value="">All statuses</option>{TEST_STATUSES.map((s) => <option key={s}>{s}</option>)}</Select>}>
+            <Table head={["Case", "Title", "Source", "Status", "Failure type", "Browser / viewport", "Duration", "Reason"]}>
               {d.data.items.map((e) => (
                 <tr key={e.id} className="cursor-pointer hover:bg-[var(--surface-2)]" onClick={() => setSel(e)}>
                   <Td>{e.case_key}</Td><Td className="max-w-80">{e.title}</Td><Td><SourceBadge source={e.source} /></Td><Td><TestStatusBadge status={e.status} /></Td>
+                  <Td className="text-xs">{e.failure_kind === "automation" ? "Automation (inconclusive)" : e.failure_kind === "infrastructure" ? "Browser/network" : e.failure_kind === "defect" ? "Site check failed" : "-"}</Td>
                   <Td>{e.browser} · {e.viewport}</Td><Td>{fmtMs(e.duration_ms)}</Td><Td className="max-w-96 text-xs">{e.reason}</Td>
                 </tr>
               ))}
             </Table>
+            {pages > 1 && (
+              <div className="mt-3 flex items-center justify-between text-xs text-[var(--muted)]">
+                <span>{d.data.total} execution(s) · page {page} of {pages}</span>
+                <div className="flex gap-2"><Button size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+                  <Button size="sm" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Button></div>
+              </div>
+            )}
           </Card>
         </div>
       )}

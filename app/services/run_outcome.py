@@ -42,12 +42,13 @@ def reconcile_cases(counts: dict) -> dict:
         "passed": cr.get(PASSED, 0), "failed": cr.get(FAILED, 0), "blocked": cr.get(BLOCKED, 0),
         "skipped": cr.get(SKIPPED, 0), "not_executed": cr.get(NOT_EXECUTED, 0), "manual": cr.get(MANUAL, 0),
         "terminal": terminal,
+        "pending": _i(counts.get("executions_pending")), "cancelled": _i(counts.get("executions_cancelled")),
         "pass_fail": cr.get(PASSED, 0) + cr.get(FAILED, 0),
         "started": _i(counts.get("executions_started")) if counts.get("executions_started") is not None else None,
         "failure_kinds": {k: _i(v) for k, v in (counts.get("failure_kinds") or {}).items()},
         "not_executed_reasons": {k: _i(v) for k, v in (counts.get("not_executed_reasons") or {}).items()},
     }
-    out["unaccounted"] = (out["planned"] - terminal) if out["planned"] is not None else None
+    out["unaccounted"] = (out["planned"] - terminal - out["pending"] - out["cancelled"]) if out["planned"] is not None else None
     out["reconciled"] = out["unaccounted"] in (0, None)
     return out
 
@@ -68,6 +69,10 @@ def incomplete_reasons(counts: dict) -> list[dict]:
     if ne_time and "execution" not in have:
         reasons.append({"stage": "execution", "kind": TIME_LIMIT,
                         "message": f"{ne_time} planned test execution(s) not started: time limit reached."})
+    if rec["pending"] and "execution" not in have:
+        reasons.append({"stage": "execution", "kind": TIME_LIMIT,
+                        "message": f"{rec['pending']} planned test execution(s) not run yet; resume to continue."})
+        have.add("execution")
     if rec["unaccounted"] and rec["unaccounted"] > 0 and "execution" not in have:
         reasons.append({"stage": "execution", "kind": "unfinished",
                         "message": f"{rec['unaccounted']} planned test execution(s) have no recorded result."})
@@ -84,7 +89,7 @@ def derive_outcome(status: str, counts: dict | None) -> tuple[str, list[dict]]:
     """Return (outcome, reasons). Outcome is the run status, except that a
     'completed' run with unfinished selected stages is reported as 'partial'."""
     counts = counts or {}
-    if status in ("queued", "running"):
+    if status in ("queued", "running", "paused"):
         return status, []
     reasons = incomplete_reasons(counts)
     if status == "completed" and reasons:

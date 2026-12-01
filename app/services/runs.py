@@ -18,11 +18,19 @@ def authorized_origins(db: Session, project_id: int) -> set[str]:
     return {w.origin for w in db.scalars(select(Website).where(Website.project_id == project_id, Website.authorized_at.is_not(None)))}
 
 
-def enforce_caps(cfg: AssessmentConfig) -> AssessmentConfig:
+def admin_caps() -> dict[str, int]:
     s = get_settings()
-    return cfg.model_copy(update={"max_pages": min(cfg.max_pages, s.hard_max_pages),
-                                  "max_depth": min(cfg.max_depth, s.hard_max_depth),
-                                  "max_duration_s": min(cfg.max_duration_s, s.hard_max_duration_s)})
+    return {"max_pages": s.hard_max_pages, "max_depth": s.hard_max_depth, "max_duration_s": s.hard_max_duration_s,
+            "max_cases": s.hard_max_cases, "max_executions": s.hard_max_executions, "browser_workers": s.hard_max_browser_workers}
+
+
+def clamped_fields(cfg: AssessmentConfig) -> dict[str, tuple[int, int]]:
+    """Fields an administrator's hard caps would reduce: {field: (requested, applied)}."""
+    return {k: (getattr(cfg, k), cap) for k, cap in admin_caps().items() if getattr(cfg, k) > cap}
+
+
+def enforce_caps(cfg: AssessmentConfig) -> AssessmentConfig:
+    return cfg.model_copy(update={k: applied for k, (_, applied) in clamped_fields(cfg).items()})
 
 
 def create_run(db: Session, project: Project, cfg: AssessmentConfig, *, user_id: int | None, trigger: str = "manual",

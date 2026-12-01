@@ -59,3 +59,28 @@ def is_excluded(url: str, patterns: list[str]) -> str | None:
 
 def looks_like_document(url: str) -> bool:
     return not NON_HTML_EXT.search(urlsplit(url).path)
+
+
+_NUM = re.compile(r"^\d+$")
+_ID = re.compile(r"^(?=.*\d)[0-9a-fA-F-]{8,}$|^[0-9a-fA-F]{24,}$")
+
+
+def template_key(url: str) -> str:
+    """URL pattern used to group pages built from the same template: numeric/hex-id path segments
+    become placeholders and query values are dropped (keys kept), e.g. /product/{n}?page."""
+    p = urlsplit(url)
+    segs = ["{n}" if _NUM.match(s) else "{id}" if _ID.match(s) else s for s in (p.path or "/").split("/")]
+    keys = sorted({kv.split("=", 1)[0] for kv in p.query.split("&") if kv})
+    return f"{p.netloc}{'/'.join(segs)}" + (("?" + "&".join(keys)) if keys else "")
+
+
+PAGINATION_PARAMS = ("page", "p", "pg", "offset", "start", "pageno", "page_number")
+
+
+def pagination_index(url: str) -> int | None:
+    """Numeric pagination position from common query parameters, else None."""
+    from urllib.parse import parse_qsl, urlsplit as _us
+    for k, v in parse_qsl(_us(url).query):
+        if k.lower() in PAGINATION_PARAMS and v.isdigit():
+            return int(v)
+    return None

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorBox, Field, Input, KeyValue, Loading, Notice, PageHeader, Select, Tabs, Textarea, useToast } from "../components/ui";
+import { HardwareDetails } from "../components/HardwarePanel";
 import { api, evidenceUrl } from "../lib/api";
 import { useApp } from "../lib/app-state";
 import { useApi } from "../lib/hooks";
@@ -11,7 +12,7 @@ interface Sys { environment: string; registration_open: boolean; worker_mode: st
 export default function SettingsPage() {
   const { me, theme, setTheme, can, refreshMe } = useApp();
   const toast = useToast();
-  const [tab, setTab] = useState<"profile" | "organization" | "severity" | "system">("profile");
+  const [tab, setTab] = useState<"profile" | "organization" | "severity" | "system" | "hardware">(() => (new URLSearchParams(window.location.search).get("tab") === "hardware" ? "hardware" : "profile"));
   const sys = useApi<Sys>("settings");
   const browsers = useApi<Record<string, { available: boolean; version?: string; error?: string }>>(tab === "system" ? "system/browsers" : null, [tab]);
   const [name, setName] = useState(me?.name || "");
@@ -25,8 +26,9 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <Tabs value={tab} onChange={setTab} items={[{ id: "profile", label: "Profile" }, { id: "organization", label: "Organization & branding" }, { id: "severity", label: "Severity rules" }, { id: "system", label: "System" }]} />
+      <Tabs value={tab} onChange={setTab} items={[{ id: "profile", label: "Profile" }, { id: "organization", label: "Organization & branding" }, { id: "severity", label: "Severity rules" }, { id: "system", label: "System" }, { id: "hardware", label: "AI & Hardware" }]} />
       <ErrorBox error={err} />
+      {tab === "hardware" && <HardwareDetails />}
       {tab === "profile" && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card title="Profile and appearance">

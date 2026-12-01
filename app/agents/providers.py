@@ -34,6 +34,7 @@ class LLMResult:
     latency_ms: int
     tokens_in: int | None = None
     tokens_out: int | None = None
+    meta: dict = field(default_factory=dict)  # e.g. measured GPU offload, CPU fallback reason
 
 
 @dataclass
@@ -51,6 +52,7 @@ class ProviderConfig:
     cost_in: float | None = None
     cost_out: float | None = None
     extra: dict = field(default_factory=dict)
+    processing: str = "auto"  # auto|gpu|cpu (Ollama only: cpu forces num_gpu=0)
 
     @classmethod
     def from_model(cls, p) -> "ProviderConfig":
@@ -164,22 +166,52 @@ class OllamaProvider(Provider):
         msg: dict[str, Any] = {"role": "user", "content": user}
         if images:
             msg["images"] = [base64.b64encode(i).decode() for i in images]
+        opts: dict[str, Any] = {"temperature": self.cfg.temperature, "num_predict": self.cfg.max_tokens, "num_ctx": self.cfg.context_limit}
+        if self.cfg.processing == "cpu":
+            opts["num_gpu"] = 0  # explicit CPU inference
         body = {"model": model, "messages": [{"role": "system", "content": system}, msg], "format": schema,
-                "stream": False, "think": False,
-                "options": {"temperature": self.cfg.temperature, "num_predict": self.cfg.max_tokens,
-                            "num_ctx": self.cfg.context_limit}}
+                "stream": False, "think": False, "options": opts}
+        meta: dict[str, Any] = {"requested_processing": self.cfg.processing}
         t0 = time.perf_counter()
         async with self.client() as c:
             r = await c.post(f"{self.cfg.base_url}/api/chat", json=body)
             if r.status_code == 400 and "think" in r.text.lower():
                 body.pop("think", None)
                 r = await c.post(f"{self.cfg.base_url}/api/chat", json=body)
+            if r.status_code >= 400 and _is_oom(r.text) and self.cfg.processing == "auto":
+                # GPU out of memory: configured CPU fallback (never a paid cloud fallback)
+                meta["fallback"] = "cpu (GPU out of memory)"
+                body["options"] = {**opts, "num_gpu": 0}
+                r = await c.post(f"{self.cfg.base_url}/api/chat", json=body)
             if r.status_code >= 400:
-                raise ProviderError(f"Ollama HTTP {r.status_code}: {r.text[:300]}")
+                kind = "GPU out of memory" if _is_oom(r.text) else f"HTTP {r.status_code}"
+                raise ProviderError(f"Ollama {kind}: {r.text[:300]}")
             d = r.json()
+            meta.update(await ollama_offload(c, self.cfg.base_url, model))
         text = (d.get("message") or {}).get("content", "")
         return LLMResult(_parse_json(text), text, model, int((time.perf_counter() - t0) * 1000),
-                         d.get("prompt_eval_count"), d.get("eval_count"))
+                         d.get("prompt_eval_count"), d.get("eval_count"), meta)
+
+
+def _is_oom(text: str) -> bool:
+    t = (text or "").lower()
+    return "out of memory" in t or "cudamalloc" in t or "insufficient memory" in t or "oom" in t.split()
+
+
+async def ollama_offload(client, base_url: str, model: str) -> dict:
+    """Measured placement of a loaded model from Ollama's /api/ps (size vs size_vram). Unknown if not reported."""
+    try:
+        r = await client.get(f"{base_url}/api/ps", timeout=5)
+        for m in (r.json().get("models") or []):
+            if m.get("name") == model or m.get("model") == model:
+                size, vram = int(m.get("size") or 0), int(m.get("size_vram") or 0)
+                if size:
+                    pct = round(100 * vram / size)
+                    return {"gpu_offload_pct": pct, "processor": "GPU" if pct >= 99 else "CPU" if pct == 0 else f"{pct}% GPU / {100 - pct}% CPU",
+                            "model_vram_mb": round(vram / 2**20)}
+    except Exception:  # noqa: BLE001 - telemetry is optional
+        pass
+    return {"processor": "unknown"}
 
 
 class OpenAIProvider(Provider):

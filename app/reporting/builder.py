@@ -122,6 +122,18 @@ def collect(db: Session, project: Project, run: Run | None, template: str = "tec
         if rec["planned"]:
             limitations.append(f"Test runs: {rec['pass_fail']} pass/fail outcomes of {rec['planned']} planned; "
                                f"{rec['not_executed']} not executed, {rec['blocked']} blocked, {rec['manual']} need manual verification.")
+        rc = run.counts or {}
+        if rec["pending"]:
+            limitations.append(f"{rec['pending']} planned test execution(s) were not run in this attempt; the scan can be resumed.")
+        if rc.get("executions_omitted"):
+            limitations.append(f"{rc['executions_omitted']} lower-priority execution(s) were not scheduled (execution budget).")
+        for trap, n in (rc.get("crawl_traps") or {}).items():
+            limitations.append(f"Crawler-trap protection ({trap.replace('_', ' ')}): {n} URL(s) not followed.")
+        from sqlalchemy import func as _f
+        from app.models import AgentRun as _AR
+        fb = db.scalar(select(_f.count()).select_from(_AR).where(_AR.run_id == run.id, _AR.is_fallback.is_(True))) or 0
+        if fb:
+            limitations.append(f"{fb} AI step(s) used labelled rule-based fallbacks (no provider, paused agent, GPU/timeout or invalid output).")
         auto = (run.counts or {}).get("automation_errors") or rec["failure_kinds"].get("automation")
         if auto:
             limitations.append(f"{auto} failed test(s) were automation problems (element could not be located); "

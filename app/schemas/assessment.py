@@ -64,8 +64,14 @@ class AIConfig(BaseModel):
     agents: list[str] = Field(default_factory=lambda: ["discovery", "planning", "generation", "defect_analysis",
                                                        "reporting", "regression"])
     vision: bool = False
-    max_ai_cases: int = Field(default=10, ge=0, le=50)
-    max_vision_images: int = Field(default=3, ge=0, le=12)
+    # AI cases are generated in bounded batches (<= 25 per request); never filler to reach a quota
+    max_ai_cases: int = Field(default=10, ge=0, le=2000)
+    max_vision_images: int = Field(default=3, ge=0, le=50)
+    # auto: let Ollama place layers (GPU when it fits); gpu: same, but report when it is not on GPU;
+    # cpu: force CPU inference (num_gpu=0). Never falls back to a paid cloud provider.
+    processing: Literal["auto", "gpu", "cpu"] = "auto"
+    use_cache: bool = True  # reuse validated AI outputs for identical model + prompt version + inputs
+    request_timeout_s: int | None = Field(default=None, ge=10, le=1800)  # per AI request; None = provider setting
 
 
 class PerformanceProfile(BaseModel):
@@ -78,9 +84,27 @@ class AssessmentConfig(BaseModel):
     start_url: str
     allowed_origins: list[str] = Field(default_factory=list)
     excluded_patterns: list[str] = Field(default_factory=list, max_length=50)
-    max_pages: int = Field(default=10, ge=1, le=200)
-    max_depth: int = Field(default=2, ge=0, le=6)
-    max_duration_s: int = Field(default=600, ge=30, le=3600)
+    # quick: deterministic CPU checks, small scope; smart: hybrid where available; deep: broad coverage
+    scan_mode: Literal["quick", "smart", "deep", "custom"] = "custom"
+    max_pages: int = Field(default=10, ge=1, le=5000)
+    max_depth: int = Field(default=2, ge=0, le=10)
+    # Unique test cases (not executions). Deep scans allow up to 10,000; cases are never padded to reach it.
+    max_cases: int = Field(default=80, ge=1, le=10_000)
+    # Upper bound on browser x viewport executions of those cases (bounded execution budget).
+    max_executions: int = Field(default=1000, ge=1, le=100_000)
+    # Active-runtime cap for one attempt. A long-running scan may use up to 3 days; the run is
+    # checkpointed and can be resumed with more budget when it expires.
+    max_duration_s: int = Field(default=600, ge=30, le=259_200)
+    long_running: bool = False
+    crawl_budget_s: int | None = Field(default=None, ge=30, le=259_200)
+    execution_budget_s: int | None = Field(default=None, ge=30, le=259_200)
+    audit_budget_s: int | None = Field(default=None, ge=30, le=259_200)
+    test_timeout_s: int = Field(default=120, ge=10, le=1800)  # per test case attempt
+    browser_workers: int = Field(default=2, ge=1, le=8)  # bounded browser job workers (exec + audit)
+    per_page_link_tests: int = Field(default=12, ge=1, le=200)
+    pages_per_template: int = Field(default=5, ge=1, le=1000)  # cases generated per URL pattern (e.g. /product/{id})
+    cpu_limit_pct: int = Field(default=90, ge=50, le=100)  # backpressure: pause claiming above this CPU load
+    min_free_ram_mb: int = Field(default=1024, ge=128, le=65536)
     request_delay_ms: int = Field(default=0, ge=0, le=10000)
     concurrency: int = Field(default=2, ge=1, le=6)
     page_timeout_ms: int = Field(default=20000, ge=3000, le=90000)
@@ -155,6 +179,8 @@ class AssessmentConfig(BaseModel):
             if u not in seeds:
                 seeds.append(u)
         self.seed_urls = seeds
+        if self.max_duration_s > 3600 and not self.long_running:
+            raise ValueError("Durations over 1 hour require long-running mode.")
         if self.mode != "staging" and self.approve_state_changing:
             raise ValueError("State-changing actions can only be approved in staging mode.")
         names = [v.name for v in self.viewports]

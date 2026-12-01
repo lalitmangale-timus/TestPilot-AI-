@@ -277,18 +277,27 @@ def validate_steps_endpoint(body: dict, cu: CurrentUser = Depends(get_current_us
 
 
 @router.get("/runs/{run_id}/executions")
-def run_executions(run_id: int, status: str | None = None, db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+def run_executions(run_id: int, status: str | None = None, page: int | None = None, page_size: int = 200,
+                   db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+    """Executions of a run. Pass ``page`` (1-based) for paginated access to large runs (10,000+ rows)."""
+    from sqlalchemy import func
     from app.api.common import run_for
     run, p = run_for(db, cu, run_id)
     q = select(TestExecution).where(TestExecution.run_id == run.id)
     if status:
         q = q.where(TestExecution.status == status)
-    execs = db.scalars(q.order_by(TestExecution.id)).all()
+    total = db.scalar(select(func.count()).select_from(q.subquery()))
+    q = q.order_by(TestExecution.id)
+    if page:
+        page_size = max(1, min(page_size, 1000))
+        q = q.offset((page - 1) * page_size).limit(page_size)
+    execs = db.scalars(q).all()
     cases = {c.id: c for c in db.scalars(select(TestCase).where(TestCase.id.in_({e.case_id for e in execs})))}
     counts: dict[str, int] = {}
-    for e in db.scalars(select(TestExecution).where(TestExecution.run_id == run.id)):
-        counts[e.status] = counts.get(e.status, 0) + 1
-    return {"counts": counts, "items": [{
+    for st, n in db.execute(select(TestExecution.status, func.count()).where(TestExecution.run_id == run.id)
+                            .group_by(TestExecution.status)).all():
+        counts[st] = n
+    return {"counts": counts, "total": total, "page": page, "page_size": page_size if page else None, "items": [{
         "id": e.id, "case_id": e.case_id, "case_key": cases[e.case_id].key if e.case_id in cases else None,
         "title": cases[e.case_id].title if e.case_id in cases else "", "category": cases[e.case_id].category if e.case_id in cases else "",
         "source": cases[e.case_id].source if e.case_id in cases else "", "status": e.status, "reason": e.reason,

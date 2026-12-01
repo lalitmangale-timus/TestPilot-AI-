@@ -51,6 +51,8 @@ async def lifespan(app: FastAPI):
                 log.warning("Marked runs %s as interrupted after restart", interrupted)
             worker = Worker()
             tasks.append(asyncio.create_task(worker.run_forever(), name="worker"))
+        from app.services.hardware import sampler
+        tasks.append(asyncio.create_task(sampler(stop), name="hardware-sampler"))
         if s.scheduler_enabled:
             from app.workers.scheduler import scheduler_loop
             tasks.append(asyncio.create_task(scheduler_loop(stop=stop), name="scheduler"))

@@ -11,7 +11,7 @@ import re
 from urllib.parse import urlsplit
 
 from app.crawler.crawler import CrawledPage
-from app.crawler.normalize import is_state_changing_url, normalize_url
+from app.crawler.normalize import is_state_changing_url, normalize_url, template_key
 from app.schemas.assessment import AssessmentConfig
 from app.security.url_guard import in_scope
 
@@ -35,21 +35,44 @@ def _locator_name(el: dict) -> str:
     return _clean(el.get("name") or el.get("text"), 300)
 
 
-def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: int = 80) -> tuple[list[dict], list[dict]]:
+def scenario_key(case: dict) -> str:
+    """Canonical scenario identity: category + target page + steps/assertions. Identical scenarios are generated once."""
+    import hashlib
+    import json
+    raw = json.dumps([case.get("category"), normalize_url(case["url"]) if case.get("url") else "", case.get("steps")],
+                     sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
+_PRIO = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+
+
+def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: int | None = None) -> tuple[list[dict], list[dict]]:
+    """Generate unique, prioritised cases. ``max_cases`` defaults to ``cfg.max_cases``; the limit is a ceiling,
+    never a quota: only cases backed by discovered elements are produced."""
+    limit = max_cases if max_cases is not None else cfg.max_cases
     allowed = set(cfg.allowed_origins)
     cases: list[dict] = []
     skipped: list[dict] = []
     seen_links: set[str] = set()
+    seen_scenarios: set[str] = set()
+    template_pages: dict[str, int] = {}
+    template_skipped: dict[str, int] = {}
     start_norm = normalize_url(cfg.start_url)
+    link_cap = cfg.per_page_link_tests
 
     def add(case: dict) -> None:
-        if len(cases) < max_cases:
-            case.setdefault("source", "deterministic")
-            case.setdefault("expectation_basis", "verified")
-            case.setdefault("priority", "Medium")
-            case.setdefault("requires_state_change", False)
-            case.setdefault("tags", [])
-            cases.append(case)
+        case.setdefault("source", "deterministic")
+        case.setdefault("expectation_basis", "verified")
+        case.setdefault("priority", "Medium")
+        case.setdefault("requires_state_change", False)
+        case.setdefault("tags", [])
+        k = scenario_key(case)
+        if k in seen_scenarios:
+            return
+        seen_scenarios.add(k)
+        case["scenario_key"] = k
+        cases.append(case)
 
     ordered = sorted(pages, key=lambda p: (p.normalized != start_norm, p.depth, p.normalized))
     for cp in ordered:
@@ -58,6 +81,12 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
         url = cp.final_url or cp.url
         inv = cp.inventory or {}
         title = cp.title or _path(url)
+        tk = template_key(url)
+        template_pages[tk] = template_pages.get(tk, 0) + 1
+        element_cases = normalize_url(url) == start_norm or template_pages[tk] <= cfg.pages_per_template
+        if not element_cases:
+            template_skipped[tk] = template_skipped.get(tk, 0) + 1
+            inv = {}  # same template already covered: smoke test only (still checks every page loads)
         add({"title": f"Page loads without errors: {_path(url)}", "category": "functional", "url": url, "priority": "High",
              "steps": [{"action": "navigate", "url": url, "description": "Open page"},
                        {"action": "assert_status", "value": 400, "op": "lt", "description": "HTTP status below 400"},
@@ -90,9 +119,9 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
                      "expected_result": "Destination loads without HTTP error.", "test_data": {"target_url": href},
                      "tags": ["link", "potentially-state-changing"]})
                 continue
-            if nav_count >= 12:
+            if nav_count >= link_cap:
                 skipped.append({"check": f"Link '{text}' -> {_path(href)}", "page": url,
-                                "reason": "Per-page link test cap (12) reached; link status still checked by the crawler"})
+                                "reason": f"Per-page link test cap ({link_cap}) reached; link status still checked by the crawler"})
                 continue
             nav_count += 1
             if first_safe_link is None and l.get("in_nav"):
@@ -232,4 +261,13 @@ def generate_cases(pages: list[CrawledPage], cfg: AssessmentConfig, max_cases: i
                  "steps": [{"action": "click", "locator": {"strategy": "role", "value": "button", "name": "Accept"}},
                            {"action": "assert_hidden", "locator": _css(sel)}],
                  "expected_result": "Banner hides after accepting (inferred).", "tags": ["cookie-consent"]})
-    return cases, skipped
+    for tk, n in template_skipped.items():
+        skipped.append({"check": f"Element-level tests on {n} more page(s) of pattern {tk}", "page": tk,
+                        "reason": f"Same page template already covered on {cfg.pages_per_template} page(s); these pages get a load test only"})
+    # keep the most important cases when the unique-case limit is reached (stable within a priority)
+    ranked = sorted(range(len(cases)), key=lambda i: (_PRIO.get(cases[i]["priority"], 2), i))
+    keep = sorted(ranked[:limit])
+    if len(cases) > limit:
+        skipped.append({"check": f"{len(cases) - limit} lower-priority candidate case(s)", "page": "",
+                        "reason": f"Unique test-case limit ({limit}) reached"})
+    return [cases[i] for i in keep], skipped

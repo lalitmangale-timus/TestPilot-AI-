@@ -60,6 +60,8 @@ export default function Results() {
           <div className="my-4 flex flex-wrap gap-2">
             <Link to={`/issues?run=${r.id}`}><Button variant="primary" icon={<Bug className="size-4" />}>Review issues</Button></Link>
             <Link to={`/reports?run=${r.id}`}><Button icon={<FileDown className="size-4" />}>Export report</Button></Link>
+            {["partial", "paused", "interrupted"].includes(r.outcome || r.status) && (r.counts as any).checkpoint &&
+              <Link to={`/live?run=${r.id}`}><Button icon={<PlayCircle className="size-4" />}>Resume scan</Button></Link>}
             <Link to={`/scan/new?from=${r.id}`}><Button icon={<SlidersHorizontal className="size-4" />}>Rerun with adjusted scope</Button></Link>
             <Link to={`/live?run=${r.id}`}><Button variant="ghost" icon={<PlayCircle className="size-4" />}>Replay activity</Button></Link>
           </div>
@@ -89,7 +91,7 @@ function OutcomeBanner({ r }: { r: Run }) {
   const tone = o === "completed" ? "border-emerald-300 bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/30"
     : o === "failed" ? "border-red-300 bg-red-50 dark:border-red-900 dark:bg-red-950/30" : "border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30";
   const Icon = o === "completed" ? CheckCircle2 : o === "failed" ? XCircle : AlertTriangle;
-  const title = { completed: "Scan complete", partial: "Partial scan: not every selected check finished", cancelled: "Scan cancelled", failed: "Scan failed", interrupted: "Scan interrupted" }[o] || o;
+  const title = { paused: "Scan paused: resume to continue from the checkpoint", completed: "Scan complete", partial: "Partial scan: not every selected check finished", cancelled: "Scan cancelled", failed: "Scan failed", interrupted: "Scan interrupted" }[o] || o;
   const skipped = stageStates(r, r.status, r.stage, r.counts).filter((s) => ["skipped", "partial", "failed", "cancelled"].includes(s.status));
   return (
     <section className={cx("rounded-xl border p-4", tone)} aria-label="Scan outcome">
@@ -131,6 +133,8 @@ function Overview({ r, x, go }: { r: Run; x: Insights; go: (path: string) => voi
     { name: "Needs manual check", value: e.manual, color: testStatusColor("Requires manual verification") },
     { name: "Skipped", value: e.skipped, color: "var(--status-info)" },
     { name: "Not executed", value: e.not_executed, color: "var(--grid)" },
+    { name: "Pending (resumable)", value: (e as any).pending || 0, color: "var(--status-info)" },
+    { name: "Cancelled", value: (e as any).cancelled || 0, color: "var(--muted)" },
   ];
   const devices = x.devices.map((d) => ({ name: `${d.browser} ${d.viewport}`.trim(), value: d.screenshots + Object.values(d.executions).reduce((a, b) => a + b, 0), color: "var(--series-1)" }));
   return (
@@ -155,8 +159,8 @@ function Overview({ r, x, go }: { r: Run; x: Insights; go: (path: string) => voi
           {suspectedTotal > 0 && <p className="mt-2 text-xs text-[var(--muted)]">Plus {suspectedTotal} AI-suspected issue(s): <Link className="text-[var(--accent)] underline" to={`/issues?run=${r.id}&source=ai_suspected`}>review</Link></p>}
         </Card>
         <Card title="Test outcomes" subtitle={`All ${e.planned ?? e.terminal} planned test runs, including those never started`}>
-          {e.terminal ? <StackedProportion data={outcomes} /> : <Empty text="No functional tests were planned in this scan." />}
-          {e.terminal > 0 && <p className="mt-3 text-xs text-[var(--muted)]">{e.pass_fail} pass/fail outcomes · {e.not_executed} not executed{e.started != null ? ` · ${e.started} started` : ""}.
+          {e.terminal || (e as any).pending ? <StackedProportion data={outcomes} /> : <Empty text="No functional tests were planned in this scan." />}
+          {(e.terminal > 0 || (e as any).pending > 0) && <p className="mt-3 text-xs text-[var(--muted)]">{e.pass_fail} pass/fail outcomes · {e.not_executed} not executed{e.started != null ? ` · ${e.started} started` : ""}.
             {" "}<Link className="text-[var(--accent)] underline" to={`/functional?run=${r.id}`}>See every test</Link></p>}
         </Card>
         <Card title="Pipeline completion" subtitle="Each stage against its own denominator">

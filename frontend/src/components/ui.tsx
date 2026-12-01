@@ -168,7 +168,7 @@ export const testStatusColor = (s: string) => (TEST_STYLE[s] || TEST_STYLE.Skipp
 
 const RUN_STYLE: Record<string, string> = {
   queued: "text-[var(--muted)]", running: "text-[var(--accent-2)]", completed: "text-emerald-600 dark:text-emerald-400",
-  partial: "text-amber-600 dark:text-amber-400",
+  partial: "text-amber-600 dark:text-amber-400", paused: "text-amber-600 dark:text-amber-400",
   failed: "text-red-600 dark:text-red-400", cancelled: "text-amber-600 dark:text-amber-400", interrupted: "text-amber-600 dark:text-amber-400",
 };
 const RUN_LABEL: Record<string, string> = { partial: "partial", completed: "complete" };

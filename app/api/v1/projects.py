@@ -255,13 +255,68 @@ def get_run(run_id: int, db: Session = Depends(get_db), cu: CurrentUser = Depend
     return {**ser_run(run), "project_name": p.name}
 
 
+RESUMABLE = ("partial", "paused", "interrupted")
+
+
+class ResumeIn(BaseModel):
+    max_duration_s: int | None = Field(default=None, ge=30, le=259_200)  # budget for the resumed attempt
+    long_running: bool | None = None
+
+
+@router.post("/runs/{run_id}/pause")
+def pause_run(run_id: int, request: Request, db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+    """Stop claiming new jobs; tests already running finish, then the run is checkpointed as 'paused'."""
+    run, _ = run_for(db, cu, run_id, "run.cancel")
+    if run.status != "running":
+        raise HTTPException(409, f"Only a running scan can be paused (this one is {run.status}).")
+    run.pause_requested = True
+    audit(db, cu, "run.pause", "run", run.id, {}, request)
+    db.commit()
+    from app.services.events import record_event
+    record_event(run.id, "log", f"Pause requested by {cu.user.name}: no new tests start; running tests finish first", {"pause": True}, level="warning")
+    return ser_run(run)
+
+
+@router.post("/runs/{run_id}/resume")
+def resume_run(run_id: int, request: Request, body: ResumeIn | None = None, db: Session = Depends(get_db),
+               cu: CurrentUser = Depends(get_current_user)):
+    """Continue a partial/paused/interrupted run from its checkpoint (finished work is never redone)."""
+    run, _ = run_for(db, cu, run_id, "run.create")
+    if run.status not in RESUMABLE:
+        raise HTTPException(409, f"A {run.status} scan cannot be resumed.")
+    if not (run.counts or {}).get("checkpoint"):
+        raise HTTPException(409, "This scan has no checkpoint (recorded before resumable scans existed). Use Rerun instead.")
+    if body and (body.max_duration_s or body.long_running is not None):
+        upd = {**(run.config or {})}
+        if body.max_duration_s:
+            upd["max_duration_s"] = body.max_duration_s
+        if body.long_running is not None:
+            upd["long_running"] = body.long_running
+        try:
+            run.config = AssessmentConfig.model_validate(upd).model_dump()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(422, str(exc)[:300]) from exc
+    run.status, run.stage, run.finished_at, run.error = "queued", "queued", None, None
+    run.cancel_requested = run.pause_requested = False
+    run.attempt = (run.attempt or 1) + 1
+    audit(db, cu, "run.resume", "run", run.id, {"attempt": run.attempt, "max_duration_s": (run.config or {}).get("max_duration_s")}, request)
+    db.commit()
+    from app.services.events import record_event
+    record_event(run.id, "log", f"Resume requested by {cu.user.name} (attempt {run.attempt})", {"resume": True})
+    return ser_run(run)
+
+
 @router.post("/runs/{run_id}/cancel")
 def cancel_run(run_id: int, request: Request, db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
     run, _ = run_for(db, cu, run_id, "run.cancel")
-    if run.status not in ("queued", "running"):
+    if run.status not in ("queued", "running", *RESUMABLE):
         raise HTTPException(409, f"Run is already {run.status}.")
     run.cancel_requested = True
-    if run.status == "queued":
+    if run.status != "running":
+        if run.status in RESUMABLE:
+            from app.services.jobs import cancel_pending
+            db.commit()
+            cancel_pending(run.id)
         run.status, run.stage, run.finished_at = "cancelled", "cancelled", datetime.now(timezone.utc)
     audit(db, cu, "run.cancel", "run", run.id, {}, request)
     db.commit()
@@ -362,6 +417,98 @@ def run_pages(run_id: int, db: Session = Depends(get_db), cu: CurrentUser = Depe
                       for p in pages],
             "edges": edges, "external_links": external, "states": states, "inventory_totals": totals,
             "capped": (run.counts or {}).get("crawl_capped"), "cap_reasons": (run.counts or {}).get("cap_reasons", [])}
+
+
+class PreflightIn(BaseModel):
+    config: AssessmentConfig
+
+
+@router.post("/projects/{project_id}/preflight")
+async def preflight(project_id: int, body: PreflightIn, db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+    """Checks and upper-bound estimates before launch. Counts are ceilings from the configuration, not predictions."""
+    from app.models import AIProvider, TestExecution
+    from app.services import hardware
+    from app.services.runs import admin_caps, authorized_origins, clamped_fields
+    p = get_project_for(db, cu, project_id, "run.create")
+    cfg = body.config
+    checks: list[dict] = []
+    add = lambda ok, label, detail="": checks.append({"ok": ok, "label": label, "detail": detail})  # noqa: E731
+    auth = authorized_origins(db, p.id)
+    out_of_scope = [o for o in cfg.allowed_origins if o not in auth]
+    add(not out_of_scope, "Authorized scope", "All origins are authorized websites of this project." if not out_of_scope
+        else f"Not authorized: {', '.join(out_of_scope)}")
+    g = await check_destination(cfg.start_url)
+    add(g.allowed, "Network safety", "Start URL passes the network safety policy." if g.allowed else g.reason)
+    clamps = clamped_fields(cfg)
+    if clamps:
+        add(False, "Administrator limits", "; ".join(f"{k} {a} -> {b}" for k, (a, b) in clamps.items()))
+    functional = "functional" in cfg.categories
+    audits = bool(set(cfg.categories) & {"responsive", "visual", "accessibility", "performance"})
+    matrix = len(cfg.browsers) * (len(cfg.viewports) if cfg.functional_all_viewports else 1)
+    cases_max = min(cfg.max_cases, admin_caps()["max_cases"]) if functional else 0
+    exec_max = min(cfg.max_executions, cases_max * matrix) if functional else 0
+    audits_max = min(cfg.max_pages, admin_caps()["max_pages"]) * len(cfg.browsers) * len(cfg.viewports) if audits else 0
+    # runtime: only from this project's measured history; otherwise say it is unknown
+    avg_ms = db.scalar(select(func.avg(TestExecution.duration_ms)).join(Run, Run.id == TestExecution.run_id)
+                       .where(Run.project_id == p.id, TestExecution.duration_ms > 0))
+    n_hist = db.scalar(select(func.count()).select_from(TestExecution).join(Run, Run.id == TestExecution.run_id)
+                       .where(Run.project_id == p.id, TestExecution.duration_ms > 0)) or 0
+    runtime = None
+    if avg_ms and n_hist >= 10 and exec_max:
+        secs = exec_max * (avg_ms / 1000) / max(1, cfg.browser_workers - (1 if audits and cfg.browser_workers > 1 else 0))
+        runtime = {"execution_upper_s": round(secs), "basis": f"{n_hist} earlier test executions on this project averaged "
+                   f"{avg_ms / 1000:.1f} s; real time depends on the site, discovery and audits"}
+    gpu = await asyncio.to_thread(hardware.gpu_info)
+    snap = await asyncio.to_thread(hardware._cpu_ram)
+    wants_ai = "ai_analysis" in cfg.categories or cfg.ai.vision
+    ai: dict = {"requested": wants_ai}
+    if wants_ai:
+        prov = db.get(AIProvider, cfg.ai.provider_id) if cfg.ai.provider_id else None
+        if not prov or prov.org_id != cu.org.id or not prov.enabled:
+            add(False, "AI provider", "No enabled AI provider selected; AI steps will use labelled rule-based fallbacks.")
+        elif prov.kind == "ollama":
+            ol = await hardware.ollama_info(prov.base_url)
+            have = {m["name"] for m in ol.get("installed", [])}
+            ok = ol.get("available") and prov.model in have
+            add(bool(ok), "Local AI model", f"{prov.model} installed in Ollama" if ok else
+                (f"Ollama unavailable: {ol.get('reason')}" if not ol.get("available") else f"Model {prov.model} is not installed"))
+            ai.update({"provider": prov.name, "model": prov.model, "processing": cfg.ai.processing,
+                       "recommendation": hardware.recommend_model(ol.get("installed", []), gpu) if ol.get("available") else None})
+        else:
+            add(True, "AI provider", f"{prov.kind} ({prov.model}). Evidence is sent to this external provider; cost limits apply.")
+    free = (snap.get("disk") or {}).get("free_mb")
+    if free is not None:
+        add(free > 2048, "Disk space", f"{free} MB free for evidence")
+    env = next((w.environment for w in p.websites if cfg.start_url.startswith(w.origin)), None)
+    warnings = []
+    if env == "production" and exec_max > 500:
+        warnings.append("High-volume scan against a production website. Prefer a staging or local copy for large test counts.")
+    if cfg.max_duration_s > 3600:
+        warnings.append("Long-running scan: it continues in the background worker without this browser tab and can be paused or resumed.")
+    return {"checks": checks, "ok": all(c["ok"] for c in checks if c["label"] in ("Authorized scope", "Network safety")),
+            "estimate": {"unique_cases_max": cases_max, "matrix_per_case": matrix, "executions_max": exec_max,
+                         "audits_max": audits_max, "pages_max": cfg.max_pages, "runtime": runtime,
+                         "note": "Ceilings from your settings. Actual counts depend on what discovery finds; cases are never padded."},
+            "budgets": {"overall_s": cfg.max_duration_s, "crawl_s": cfg.crawl_budget_s, "execution_s": cfg.execution_budget_s,
+                        "audit_s": cfg.audit_budget_s, "per_test_s": cfg.test_timeout_s, "browser_workers": cfg.browser_workers},
+            "hardware": {"gpu": gpu, **snap}, "ai": ai, "warnings": warnings, "admin_caps": admin_caps()}
+
+
+@router.get("/system/hardware")
+async def system_hardware(cu: CurrentUser = Depends(get_current_user)):
+    from app.services import hardware
+    snap = await hardware.snapshot()
+    rec = hardware.recommend_model(snap["ollama"].get("installed", []), snap["gpu"]) if snap["ollama"].get("available") else None
+    return {**snap, "recommendation": rec, "history": list(hardware.HISTORY),
+            "notes": {"gpu_utilization": "System-wide GPU utilization from nvidia-smi; not attributable to TestPilot alone.",
+                      "ai_mode": "From Ollama /api/ps: share of the loaded model held in GPU memory."}}
+
+
+@router.get("/runs/{run_id}/jobs")
+def run_jobs(run_id: int, db: Session = Depends(get_db), cu: CurrentUser = Depends(get_current_user)):
+    from app.services import jobs as J
+    run_for(db, cu, run_id)
+    return {"counts": J.counts(run_id)}
 
 
 @router.get("/runs/{run_id}/insights")

@@ -2,7 +2,7 @@
 // Play/pause changes the org-wide agent state used by scans started afterwards.
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { ClipboardList, Compass, Eye, FileText, GitCompareArrows, Pause, Play, PlayCircle, Stethoscope, Wand2, Wrench, type LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { fmtMs } from "../lib/format";
 import { useApi } from "../lib/hooks";
@@ -10,6 +10,7 @@ import { cx, ErrorBox, Loading, useToast } from "./ui";
 
 interface AgentState {
   agent: string; agent_id: string; paused: boolean; pausable: boolean; not_pausable_reason?: string | null; uses_ai: boolean; provider_ready: boolean;
+  needs_vision_model?: boolean;
   calls: number; succeeded: number; fallback: number; failed: number;
   last: null | { status: string; at: string; latency_ms: number; model: string; provider_kind: string; run_id?: number | null; error: string };
 }
@@ -37,13 +38,17 @@ function ago(iso: string) {
 /** Working state shown as green (working) or red (not working), always with a text label. */
 function stateOf(a: AgentState): { ok: boolean; label: string; detail: string } {
   if (a.paused) return { ok: false, label: "Paused", detail: "Paused by an administrator. New scans use its rule-based fallback." };
+  if (a.needs_vision_model) return { ok: false, label: "Needs vision model", detail: "Set a vision-capable model (e.g. qwen3.5:9b) in the provider's Vision model field." };
   if (a.uses_ai && !a.provider_ready) return { ok: false, label: "Offline", detail: "No enabled AI provider with a model. Scans use its rule-based fallback." };
   if (a.last?.status === "failed_fallback") return { ok: false, label: "Last call failed", detail: a.last.error || "The provider call failed; the fallback was used." };
   return { ok: true, label: "Active", detail: a.uses_ai ? "Ready. Runs when a scan uses AI." : "Ready. Runs every functional test." };
 }
 
-export function AgentCards({ canManage }: { canManage: boolean }) {
-  const data = useApi<{ items: AgentState[]; providers: number; providers_ready: number }>("ai/agents");
+export function AgentCards({ canManage, refreshKey }: { canManage: boolean; refreshKey?: string }) {
+  const data = useApi<{ items: AgentState[]; providers: number; providers_ready: number }>("ai/agents", [refreshKey]);
+  // keep status and "last call" current without a page reload
+  useEffect(() => { const id = window.setInterval(() => void data.reload(), 15000); return () => window.clearInterval(id); // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const toast = useToast();
   const reduce = useReducedMotion();
   const [busy, setBusy] = useState<string | null>(null);

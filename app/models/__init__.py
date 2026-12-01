@@ -157,6 +157,7 @@ class Run(TimestampMixin, Base):
     schedule_id: Mapped[int | None] = mapped_column(ForeignKey("schedules.id", ondelete="SET NULL"), nullable=True)
     created_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    pause_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     worker_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -165,6 +166,46 @@ class Run(TimestampMixin, Base):
     summary: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempt: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class RunJob(Base):
+    """Durable unit of run work (one test execution or one page audit) with a lease.
+
+    Jobs are claimed transactionally, leases expire so a dead worker's jobs are recovered,
+    and ``key`` is unique per run so enqueueing is idempotent. The result and the raw
+    observations are written in the same transaction that marks the job done, so a crash
+    can never produce a lost or duplicated terminal outcome."""
+    __tablename__ = "run_jobs"
+    __table_args__ = (UniqueConstraint("run_id", "key"), Index("ix_run_jobs_claim", "run_id", "kind", "status"))
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))  # exec|audit|discovery|vision
+    key: Mapped[str] = mapped_column(String(400))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    priority: Mapped[int] = mapped_column(Integer, default=100)  # lower runs first
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|leased|done|failed|cancelled
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=1)
+    lease_owner: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # naive UTC
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # naive UTC
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    observations: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    persisted: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AICache(Base):
+    """Validated AI outputs keyed by model, prompt/schema version and an input hash."""
+    __tablename__ = "ai_cache"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    agent: Mapped[str] = mapped_column(String(40))
+    model: Mapped[str] = mapped_column(String(200))
+    output: Mapped[dict] = mapped_column(JSON)
+    hits: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class RunEvent(Base):

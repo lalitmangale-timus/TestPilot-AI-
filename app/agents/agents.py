@@ -8,17 +8,41 @@ fails validation, a deterministic fallback runs and is labelled ``fallback``
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
 
 from app.agents.providers import Provider, ProviderConfig, make_provider
 from app.core.redact import redact_obj
 from app.database.session import session_scope
-from app.models import AgentRun
+from app.models import AgentRun, AICache
+
+# One local AI worker by default: inference requests are serialized per process so several
+# models are never forced into VRAM at once (configurable via TESTPILOT_AI_WORKERS).
+_ai_slots: dict[int, asyncio.Semaphore] = {}
+
+
+def _ai_slot() -> asyncio.Semaphore:
+    import os
+    loop_id = id(asyncio.get_running_loop())
+    if loop_id not in _ai_slots:
+        _ai_slots[loop_id] = asyncio.Semaphore(max(1, int(os.environ.get("TESTPILOT_AI_WORKERS", "1"))))
+    return _ai_slots[loop_id]
+
+
+def _cache_key(agent: str, kind: str, model: str, schema: dict, user: str, images: list[bytes] | None) -> str:
+    h = hashlib.sha256()
+    for part in (agent, kind, model, PROMPT_VERSIONS.get(agent, "v1"), json.dumps(schema, sort_keys=True), SYSTEM_BASE, user):
+        h.update(part.encode("utf-8", "replace") + b"\x00")
+    for img in images or []:
+        h.update(hashlib.sha256(img).digest())
+    return h.hexdigest()
 
 AGENTS = ["discovery", "planning", "generation", "execution", "vision", "defect_analysis", "self_healing",
           "reporting", "regression"]
@@ -132,6 +156,7 @@ class AgentContext:
     transport: Any = None
     log: list[dict] = field(default_factory=list)
     paused: set[str] = field(default_factory=set)  # paused by an administrator (Agents page)
+    use_cache: bool = True
 
     def provider(self) -> Provider | None:
         return make_provider(self.provider_cfg, self.transport) if self.provider_cfg else None
@@ -211,22 +236,47 @@ async def invoke(ctx: AgentContext, agent: str, instruction: str, payload: Any, 
     user = instruction + "\n\n" + untrusted(payload, _budget_chars(ctx.provider_cfg))
     log: list[dict] = []
     errors: list = []
+    ckey = _cache_key(agent, ctx.provider_cfg.kind, model or "", schema, user, images) if ctx.use_cache else None
+    if ckey:
+        with session_scope() as db:
+            hit = db.scalar(select(AICache).where(AICache.key == ckey))
+            cached = dict(hit.output) if hit else None
+            if hit:
+                hit.hits += 1
+        if cached is not None:
+            try:
+                out = out_model.model_validate(cached)
+                errors.extend(post_validate(out) if post_validate else [])
+                rid = _persist(ctx, agent, "succeeded", ctx.provider_cfg.kind, model or "", input_summary, out.model_dump(), errors,
+                               [{"cache": "hit", "note": "validated output reused: same model, prompt/schema version and inputs"}],
+                               None, 0, None, None, False)
+                return AgentOutcome(out, "succeeded", ctx.provider_cfg.kind, model or "", rid)
+            except ValidationError:
+                pass  # schema changed: ignore stale cache entry
     total_latency = 0
     tin_total = tout_total = 0
     last_err = None
     for attempt in range(ctx.provider_cfg.retries + 1):
         ctx.calls += 1
         try:
-            res = await prov.generate_json(SYSTEM_BASE, user, schema, images=images, model=model)
+            async with _ai_slot():
+                res = await prov.generate_json(SYSTEM_BASE, user, schema, images=images, model=model)
             total_latency += res.latency_ms
             tin_total += res.tokens_in or 0
             tout_total += res.tokens_out or 0
             ctx.tokens += (res.tokens_in or 0) + (res.tokens_out or 0)
             log.append({"attempt": attempt + 1, "latency_ms": res.latency_ms, "tokens_in": res.tokens_in,
-                        "tokens_out": res.tokens_out, "model": res.model})
+                        "tokens_out": res.tokens_out, "model": res.model, **(res.meta or {})})
             out = out_model.model_validate(res.data)
             extra = post_validate(out) if post_validate else []
             errors.extend(extra)
+            if ckey and not extra:
+                try:
+                    with session_scope() as db:
+                        if not db.scalar(select(AICache.id).where(AICache.key == ckey)):
+                            db.add(AICache(key=ckey, agent=agent, model=res.model, output=out.model_dump()))
+                except Exception:  # noqa: BLE001 - cache is best effort (e.g. concurrent insert)
+                    pass
             rid = _persist(ctx, agent, "succeeded", ctx.provider_cfg.kind, res.model, input_summary, out.model_dump(),
                            errors, log, None, total_latency, tin_total or None, tout_total or None, False)
             return AgentOutcome(out, "succeeded", ctx.provider_cfg.kind, res.model, rid)

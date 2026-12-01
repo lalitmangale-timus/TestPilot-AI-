@@ -44,9 +44,12 @@ class Settings(BaseSettings):
     internal_allowlist: str = ""
 
     # Hard caps independent of per-run config
-    hard_max_pages: int = 200
-    hard_max_depth: int = 6
-    hard_max_duration_s: int = 3600
+    hard_max_pages: int = 5000
+    hard_max_depth: int = 10
+    hard_max_duration_s: int = 259_200
+    hard_max_cases: int = 10_000
+    hard_max_executions: int = 100_000
+    hard_max_browser_workers: int = 8
     hard_max_redirects: int = 10
     project_storage_quota_mb: int = 2048
     evidence_retention_days: int = 90

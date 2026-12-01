@@ -46,7 +46,7 @@ def recover_interrupted(all_running: bool = False) -> list[int]:
             hb = hb if hb.tzinfo else hb.replace(tzinfo=timezone.utc)
             if all_running or now - hb > STALE_AFTER:
                 r.status, r.stage, r.finished_at = "interrupted", "interrupted", now
-                r.error = "Worker stopped during the run (server restart or crash). Partial results were kept; re-run to continue."
+                r.error = "Worker stopped during the run (server restart or crash). Partial results were kept; resume to continue from the last checkpoint."
                 ids.append(r.id)
     for rid in ids:
         record_event(rid, "done", "Run interrupted by worker restart", {"status": "interrupted"}, level="error")

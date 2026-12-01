@@ -180,6 +180,7 @@ def agent_status(db: Session = Depends(get_db), cu: CurrentUser = Depends(get_cu
     """Per-agent state from real records: paused flag, provider availability and latest recorded call."""
     providers = db.scalars(select(AIProvider).where(AIProvider.org_id == cu.org.id)).all()
     live = [p for p in providers if p.enabled and p.model]
+    vision_live = [p for p in live if p.vision_model or p.kind in ("openai", "anthropic")]
     ids = accessible_project_ids(db, cu)
     stats = {(a, s): n for a, s, n in db.execute(select(AgentRun.agent, AgentRun.status, func.count())
                                                    .where(AgentRun.project_id.in_(ids)).group_by(AgentRun.agent, AgentRun.status)).all()}
@@ -191,7 +192,8 @@ def agent_status(db: Session = Depends(get_db), cu: CurrentUser = Depends(get_cu
             "agent": a, "agent_id": f"AGT-{101 + i}", "paused": _paused(providers, a),
             "pausable": a not in NOT_PAUSABLE and bool(providers), "not_pausable_reason": NOT_PAUSABLE.get(a)
             or (None if providers else "Add an AI provider first; without one this agent uses its rule-based fallback."),
-            "uses_ai": a != "execution", "provider_ready": bool(live),
+            "uses_ai": a != "execution", "provider_ready": bool(vision_live if a == "vision" else live),
+            "needs_vision_model": a == "vision" and bool(live) and not vision_live,
             "calls": sum(calls.values()), "succeeded": calls.get("succeeded", 0),
             "fallback": calls.get("fallback", 0) + calls.get("failed_fallback", 0), "failed": calls.get("failed_fallback", 0),
             "last": ({"status": last.status, "at": iso(last.created_at), "latency_ms": last.latency_ms, "model": last.model,

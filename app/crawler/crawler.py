@@ -20,7 +20,10 @@ from playwright.async_api import Error as PlaywrightError
 
 from app.core.http import BlockedDestination, guarded_request
 from app.core.redact import redact_url
-from app.crawler.normalize import is_excluded, is_state_changing_url, looks_like_document, normalize_url
+from app.crawler.normalize import (is_excluded, is_state_changing_url, looks_like_document, normalize_url, pagination_index,
+                                   template_key)
+
+MAX_PAGINATION = 50  # deeper pagination is almost always a crawler trap (infinite listings / calendars)
 from app.schemas.assessment import AssessmentConfig, Viewport
 from app.security.url_guard import in_scope, origin_of
 from app.testing import defects as D
@@ -136,6 +139,9 @@ class Crawler:
         self.pages: dict[str, CrawledPage] = {}
         self.observations: list[D.Observation] = []
         self.cap_reasons: list[str] = []
+        self._templates: dict[str, int] = {}
+        self._content: dict[str, str] = {}
+        self.trap_counts: dict[str, int] = {}
         self.queue: asyncio.Queue[CrawledPage] = asyncio.Queue()
         self.crawled_count = 0
         self.engine = cfg.browsers[0]
@@ -178,6 +184,18 @@ class Crawler:
                 return cp
             if depth > self.cfg.max_depth:
                 cp.state, cp.reason = "capped", f"Depth {depth} exceeds max depth {self.cfg.max_depth}"
+                return cp
+            pi = pagination_index(norm)
+            if pi is not None and pi > MAX_PAGINATION:
+                cp.state, cp.reason = "capped", f"Pagination beyond page {MAX_PAGINATION} (likely crawler trap)"
+                self._trap("pagination")
+                return cp
+            tk = template_key(norm)
+            self._templates[tk] = self._templates.get(tk, 0) + 1
+            trap_limit = max(50, self.cfg.pages_per_template * 10)
+            if self._templates[tk] > trap_limit:
+                cp.state, cp.reason = "capped", f"More than {trap_limit} URLs match pattern {tk} (likely crawler trap)"
+                self._trap("url_pattern")
                 return cp
             queued = sum(1 for p in self.pages.values() if p.state in ("pending", "crawling", "crawled", "failed"))
             if queued > self.cfg.max_pages:
@@ -250,6 +268,17 @@ class Crawler:
             cp.title = (inv.get("meta") or {}).get("title")
             cp.state = "crawled"
             self.crawled_count += 1
+            # repeated content: same title and same outgoing links as a page already crawled (session ids, sort params ...)
+            import hashlib
+            sig = hashlib.sha1(((cp.title or "") + "|" + "|".join(sorted({l.get("href") or "" for l in inv.get("links", [])})[:200]))
+                               .encode("utf-8", "replace")).hexdigest()
+            dup_of = self._content.get(sig)
+            if dup_of and dup_of != cp.normalized and inv.get("links"):
+                cp.reason = f"Duplicate content of {dup_of}; its links were not followed again"
+                self._trap("duplicate_content")
+                inv = {**inv, "links": []}
+            else:
+                self._content.setdefault(sig, cp.normalized)
             self.observations.extend(mon.observations)
             final_norm = normalize_url(page.url)
             if final_norm != cp.normalized and final_norm not in self.pages:
@@ -312,6 +341,9 @@ class Crawler:
                     cp.state, cp.reason = "failed", f"Unexpected crawler error: {exc.__class__.__name__}: {str(exc)[:200]}"
             finally:
                 self.queue.task_done()
+
+    def _trap(self, kind: str):
+        self.trap_counts[kind] = self.trap_counts.get(kind, 0) + 1
 
     def _idle(self) -> bool:
         return self.queue.empty() and not any(p.state == "crawling" for p in self.pages.values())

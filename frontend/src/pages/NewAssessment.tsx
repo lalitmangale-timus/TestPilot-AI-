@@ -21,6 +21,22 @@ export const SCAN_TYPES: { id: string; label: string; desc: string; icon: Lucide
   { id: "full_ai", label: "Full AI Audit", desc: "Everything above plus AI planning, test generation and analysis.", icon: Sparkles,
     categories: ["functional", "responsive", "visual", "accessibility", "performance", "ai_analysis"], devices: "all", needsAI: true },
 ];
+/** Scan depth presets. Defaults are proposals shown before launch; everything stays editable under Advanced. */
+export const MODES = [
+  { id: "quick", label: "Quick Scan", desc: "Rule-based checks on the CPU. Up to 10 pages and 100 test cases.", pages: 10, depth: 2, cases: 100,
+    executions: 300, duration: 600, long: false, links: 5, tpl: 2, ai: false, aiCases: 0 },
+  { id: "smart", label: "Smart Scan", desc: "Recommended. Uses local GPU AI when available. Up to 50 pages and 1,000 test cases.", pages: 50, depth: 3,
+    cases: 1000, executions: 3000, duration: 1800, long: false, links: 12, tpl: 5, ai: true, aiCases: 25 },
+  { id: "deep", label: "Deep Scan", desc: "Broad coverage, up to 10,000 unique test cases. Long-running, resumable, runs without this tab open.",
+    pages: 500, depth: 4, cases: 10000, executions: 30000, duration: 14400, long: true, links: 50, tpl: 20, ai: true, aiCases: 200 },
+] as const;
+interface Preflight {
+  checks: { ok: boolean; label: string; detail: string }[]; ok: boolean; warnings: string[];
+  estimate: { unique_cases_max: number; matrix_per_case: number; executions_max: number; audits_max: number; pages_max: number; note: string;
+    runtime: null | { execution_upper_s: number; basis: string } };
+  hardware: { gpu: { available: boolean; name?: string; vram_total_mb?: number | null; reason?: string }; disk?: { free_mb: number } };
+  ai: { requested: boolean; model?: string; processing?: string; recommendation?: { model: string | null; reason: string } | null };
+}
 const SCOPES = [
   { id: "home", label: "Homepage only", desc: "Just the start page.", pages: 1, depth: 0 },
   { id: "key", label: "Key pages", desc: "Start page and pages it links to.", pages: 10, depth: 1 },
@@ -60,6 +76,9 @@ export default function NewAssessment() {
   const fromRun = useApi<Run>(fromRunId ? `runs/${fromRunId}` : null, [fromRunId]);
   const enabledProviders = (providers.data?.items || []).filter((p) => p.enabled);
   const [type, setType] = useState(params.get("type") && SCAN_TYPES.some((t) => t.id === params.get("type")) ? params.get("type")! : "quick");
+  const [scanMode, setScanMode] = useState<string>("smart");
+  const [pre, setPre] = useState<Preflight | null>(null);
+  const [preErr, setPreErr] = useState<string | null>(null)
   const [scope, setScope] = useState<string>("key");
   const [device, setDevice] = useState(SCAN_TYPES.find((t) => t.id === type)?.devices || "desktop");
   const [customUrls, setCustomUrls] = useState("");
@@ -75,6 +94,9 @@ export default function NewAssessment() {
     max_pages: 10, max_depth: 1, max_duration_s: 600, concurrency: 2, request_delay_ms: 0, page_timeout_ms: 20000, excluded: "",
     use_sitemap: true, allow_third_party_assets: true, capture_full_page: true, record_trace: false, record_video: false, retries: 1,
     visual_threshold: 0.01, cpu_slowdown: 1, network: "none", use_lighthouse: false, functional_all_viewports: false,
+    max_cases: 1000, max_executions: 3000, browser_workers: 2, test_timeout_s: 120, long_running: false, crawl_budget_s: "" as number | "",
+    execution_budget_s: "" as number | "", audit_budget_s: "" as number | "", per_page_link_tests: 12, pages_per_template: 5,
+    processing: "auto", ai_timeout_s: "" as number | "",
     approve_state_changing: false, staging: { enabled: false, login_url: "", username_selector: "#username", password_selector: "#password", submit_selector: "button[type=submit]", username: "", password: "" },
   });
   const up = (patch: Partial<typeof c>) => setC((x) => ({ ...x, ...patch }));
@@ -93,15 +115,29 @@ export default function NewAssessment() {
     up({ categories: [...t.categories], viewports: DEVICES.find((d) => d.id === t.devices)!.presets,
       provider_id: t.needsAI ? (c.provider_id || String(enabledProviders[0]?.id || "")) : c.provider_id });
   };
-  const applyScope = (id: string) => {
+  const applyScope = (id: string, modeId = scanMode) => {
     setScope(id);
     const s = SCOPES.find((x) => x.id === id)!;
-    if (id !== "custom") up({ max_pages: s.pages, max_depth: s.depth });
+    const m = MODES.find((x) => x.id === modeId)!;
+    if (id === "site") up({ max_pages: m.pages, max_depth: m.depth });
+    else if (id !== "custom") up({ max_pages: s.pages, max_depth: s.depth });
     else up({ max_depth: 0 });
   };
+  const applyMode = (id: string) => {
+    const m = MODES.find((x) => x.id === id)!;
+    setScanMode(id);
+    const prov = m.ai ? enabledProviders[0] : undefined;
+    up({ max_cases: m.cases, max_executions: m.executions, max_duration_s: m.duration, long_running: m.long, per_page_link_tests: m.links,
+      pages_per_template: m.tpl, max_ai_cases: m.aiCases,
+      ...(m.ai ? (prov ? { provider_id: String(prov.id), vision: !!prov.vision_model } : {}) : { provider_id: "", vision: false }) });
+    if (scope === "site") applyScope("site", id);
+  };
   const applyDevice = (id: string) => { setDevice(id); up({ viewports: DEVICES.find((d) => d.id === id)!.presets }); };
-  useEffect(() => { applyType(type); applyScope(type === "quick" ? "key" : scope); /* initial preset */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { applyType(type); applyScope(type === "quick" ? "key" : scope); applyMode("smart"); /* initial preset */ // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Smart/Deep use AI once providers have loaded (hybrid where available)
+  useEffect(() => { if (providers.data && scanMode !== "quick" && !fromRunId) applyMode(scanMode); // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providers.data]);
   // rerun with adjusted scope: start from a previous run's real configuration
   useEffect(() => {
     const cfg = fromRun.data?.config;
@@ -113,7 +149,10 @@ export default function NewAssessment() {
       viewports: (cfg.viewports || []).map((v: { name: string }) => v.name), max_pages: cfg.max_pages, max_depth: cfg.max_depth,
       max_duration_s: cfg.max_duration_s, concurrency: cfg.concurrency, page_timeout_ms: cfg.page_timeout_ms, retries: cfg.retries,
       excluded: (cfg.excluded_patterns || []).join("\n"), extra_origins: (cfg.allowed_origins || []).slice(1).join(", "),
-      provider_id: cfg.ai?.provider_id ? String(cfg.ai.provider_id) : "" });
+      provider_id: cfg.ai?.provider_id ? String(cfg.ai.provider_id) : "", max_cases: cfg.max_cases ?? 80, max_executions: cfg.max_executions ?? 1000,
+      browser_workers: cfg.browser_workers ?? 2, test_timeout_s: cfg.test_timeout_s ?? 120, long_running: !!cfg.long_running,
+      per_page_link_tests: cfg.per_page_link_tests ?? 12, pages_per_template: cfg.pages_per_template ?? 5, processing: cfg.ai?.processing || "auto" });
+    if (cfg.scan_mode && cfg.scan_mode !== "custom") setScanMode(cfg.scan_mode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromRun.data]);
 
@@ -139,9 +178,26 @@ export default function NewAssessment() {
       record_trace: c.record_trace, record_video: c.record_video, retries: +c.retries, visual_threshold: +c.visual_threshold,
       functional_all_viewports: c.functional_all_viewports, approve_state_changing: c.mode === "staging" && c.approve_state_changing,
       performance: { cpu_slowdown: +c.cpu_slowdown, network: c.network, use_lighthouse: c.use_lighthouse },
-      ai: { provider_id: c.provider_id ? Number(c.provider_id) : null, agents: c.agents, vision: c.vision, max_ai_cases: +c.max_ai_cases },
+      ai: { provider_id: c.provider_id ? Number(c.provider_id) : null, agents: c.agents, vision: c.vision, max_ai_cases: +c.max_ai_cases,
+        processing: c.processing, request_timeout_s: c.ai_timeout_s === "" ? null : +c.ai_timeout_s },
+      scan_mode: scanMode, max_cases: +c.max_cases, max_executions: +c.max_executions, long_running: c.long_running,
+      browser_workers: +c.browser_workers, test_timeout_s: +c.test_timeout_s, per_page_link_tests: +c.per_page_link_tests,
+      pages_per_template: +c.pages_per_template,
+      crawl_budget_s: c.crawl_budget_s === "" ? null : +c.crawl_budget_s, execution_budget_s: c.execution_budget_s === "" ? null : +c.execution_budget_s,
+      audit_budget_s: c.audit_budget_s === "" ? null : +c.audit_budget_s,
     };
   };
+  // live preflight from the server: checks, ceilings, hardware/model availability (debounced)
+  const cfgKey = JSON.stringify(buildConfig());
+  useEffect(() => {
+    if (!project || !startOrigin) return;
+    const id = window.setTimeout(async () => {
+      try { setPre(await api<Preflight>(`projects/${project.id}/preflight`, { body: { config: JSON.parse(cfgKey) } })); setPreErr(null); }
+      catch (e) { setPre(null); setPreErr((e as Error).message); }
+    }, 500);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfgKey, project?.id]);
 
   const problems: string[] = [];
   if (!authorized.length) problems.push("Add an authorized website to this project first.");
@@ -153,6 +209,9 @@ export default function NewAssessment() {
   if (scope === "custom" && !seeds.length) problems.push("List at least one custom URL.");
   if (type === "full_ai" && !c.provider_id) problems.push("Full AI Audit needs an AI provider.");
   if (!can("run.create")) problems.push("Your role cannot start scans.");
+  if (c.max_duration_s > 3600 && !c.long_running) problems.push("Durations over 1 hour need long-running mode (Advanced → Limits).");
+  if (preErr) problems.push(preErr);
+  for (const ch of pre?.checks || []) if (!ch.ok && ["Authorized scope", "Network safety"].includes(ch.label)) problems.push(`${ch.label}: ${ch.detail}`);
 
   const launch = async () => {
     if (!project || submitting.current) return; // prevent duplicate submissions
@@ -231,6 +290,17 @@ export default function NewAssessment() {
               ))}
             </div>
           </Card>
+          <Card title="4. How thorough?">
+            <div className="grid gap-2 md:grid-cols-3" role="radiogroup" aria-label="Scan mode">
+              {MODES.map((m) => (
+                <Choice key={m.id} name="scan-mode" selected={scanMode === m.id} onSelect={() => applyMode(m.id)}>
+                  <span className="flex items-center gap-2 font-medium">{m.label}{m.id === "smart" && <Badge className="text-[var(--accent)]">Recommended</Badge>}</span>
+                  <span className="mt-1 block text-xs text-[var(--muted)]">{m.desc}</span>
+                  {m.ai && !enabledProviders.length && <span className="mt-1 block text-[11px] text-amber-700 dark:text-amber-400">No AI provider: runs rule-based only.</span>}
+                </Choice>
+              ))}
+            </div>
+          </Card>
           <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)]">
             <button onClick={() => setAdvanced((a) => !a)} aria-expanded={advanced} className="flex w-full items-center justify-between px-4 py-3 text-sm font-semibold">
               Advanced settings <span className="flex items-center gap-2 text-xs font-normal text-[var(--muted)]">limits, browsers, AI, staging login
@@ -245,16 +315,27 @@ export default function NewAssessment() {
               </AdvancedSection>
               <AdvancedSection title="Limits">
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <Field label="Max pages"><Input type="number" min={1} max={200} value={c.max_pages} disabled={scope === "custom"} onChange={(e) => up({ max_pages: +e.target.value })} /></Field>
-                  <Field label="Link depth"><Input type="number" min={0} max={6} value={c.max_depth} disabled={scope === "custom"} onChange={(e) => up({ max_depth: +e.target.value })} /></Field>
-                  <Field label="Max duration (s)" hint="The scan stops at this limit and is marked partial."><Input type="number" min={30} max={3600} value={c.max_duration_s} onChange={(e) => up({ max_duration_s: +e.target.value })} /></Field>
-                  <Field label="Parallel pages"><Input type="number" min={1} max={6} value={c.concurrency} onChange={(e) => up({ concurrency: +e.target.value })} /></Field>
+                  <Field label="Max pages"><Input type="number" min={1} max={5000} value={c.max_pages} disabled={scope === "custom"} onChange={(e) => up({ max_pages: +e.target.value })} /></Field>
+                  <Field label="Link depth"><Input type="number" min={0} max={10} value={c.max_depth} disabled={scope === "custom"} onChange={(e) => up({ max_depth: +e.target.value })} /></Field>
+                  <Field label="Unique test cases (max)" hint="1 to 10,000. A ceiling, never a quota."><Input type="number" min={1} max={10000} value={c.max_cases} onChange={(e) => up({ max_cases: +e.target.value })} /></Field>
+                  <Field label="Executions (max)" hint="Cases × browsers × devices"><Input type="number" min={1} max={100000} value={c.max_executions} onChange={(e) => up({ max_executions: +e.target.value })} /></Field>
+                  <Field label="Overall time limit (s)" hint="Per attempt. When reached the scan is saved as partial and can be resumed."><Input type="number" min={30} max={259200} value={c.max_duration_s} onChange={(e) => up({ max_duration_s: +e.target.value })} /></Field>
+                  <Field label="Crawl budget (s)" hint="Blank = overall limit"><Input type="number" min={30} value={c.crawl_budget_s} onChange={(e) => up({ crawl_budget_s: e.target.value === "" ? "" : +e.target.value })} /></Field>
+                  <Field label="Test budget (s)" hint="Blank = overall limit"><Input type="number" min={30} value={c.execution_budget_s} onChange={(e) => up({ execution_budget_s: e.target.value === "" ? "" : +e.target.value })} /></Field>
+                  <Field label="Audit budget (s)" hint="Audits run alongside tests"><Input type="number" min={30} value={c.audit_budget_s} onChange={(e) => up({ audit_budget_s: e.target.value === "" ? "" : +e.target.value })} /></Field>
+                  <Field label="Per-test time limit (s)"><Input type="number" min={10} max={1800} value={c.test_timeout_s} onChange={(e) => up({ test_timeout_s: +e.target.value })} /></Field>
+                  <Field label="Browser workers" hint="Parallel tests/audits (CPU-aware)"><Input type="number" min={1} max={8} value={c.browser_workers} onChange={(e) => up({ browser_workers: +e.target.value })} /></Field>
+                  <Field label="Parallel crawl pages"><Input type="number" min={1} max={6} value={c.concurrency} onChange={(e) => up({ concurrency: +e.target.value })} /></Field>
+                  <Field label="Link tests per page"><Input type="number" min={1} max={200} value={c.per_page_link_tests} onChange={(e) => up({ per_page_link_tests: +e.target.value })} /></Field>
+                  <Field label="Pages per URL pattern" hint="Element tests per template, e.g. /product/{id}"><Input type="number" min={1} max={1000} value={c.pages_per_template} onChange={(e) => up({ pages_per_template: +e.target.value })} /></Field>
                   <Field label="Page timeout (ms)"><Input type="number" min={3000} max={90000} value={c.page_timeout_ms} onChange={(e) => up({ page_timeout_ms: +e.target.value })} /></Field>
                   <Field label="Delay between pages (ms)"><Input type="number" min={0} max={10000} value={c.request_delay_ms} onChange={(e) => up({ request_delay_ms: +e.target.value })} /></Field>
                   <Field label="Retries (network errors only)"><Input type="number" min={0} max={3} value={c.retries} onChange={(e) => up({ retries: +e.target.value })} /></Field>
                   <Field label="Visual diff threshold"><Input type="number" step="0.005" min={0} max={0.5} value={c.visual_threshold} onChange={(e) => up({ visual_threshold: +e.target.value })} /></Field>
                 </div>
                 <Field label="Excluded URL patterns (regex, one per line)"><Textarea rows={2} value={c.excluded} onChange={(e) => up({ excluded: e.target.value })} placeholder={"/blog/\n\\?print="} /></Field>
+                <Checkbox id="lr" checked={c.long_running} onChange={(v) => up({ long_running: v })} label="Long-running scan"
+                  description="Allows time limits over 1 hour. Progress is checkpointed; the scan keeps running in the background worker and can be paused or resumed." />
                 <div className="flex flex-wrap gap-4">
                   <Checkbox id="sm" checked={c.use_sitemap} onChange={(v) => up({ use_sitemap: v })} label="Use sitemap.xml (entire-site scope)" />
                   <Checkbox id="fp" checked={c.capture_full_page} onChange={(v) => up({ capture_full_page: v })} label="Full-page screenshots" />
@@ -308,7 +389,14 @@ export default function NewAssessment() {
                   <>
                     <div className="grid gap-2 sm:grid-cols-3">{AGENTS.map((a) => <Checkbox key={a} id={`ag-${a}`} checked={c.agents.includes(a)} onChange={() => toggle("agents", a)} label={a.replace("_", " ")} />)}</div>
                     <div className="grid gap-4 md:grid-cols-2">
-                      <Field label="Max AI-generated cases"><Input type="number" min={0} max={50} value={c.max_ai_cases} onChange={(e) => up({ max_ai_cases: +e.target.value })} /></Field>
+                      <Field label="Max AI-generated cases" hint="Generated in batches of up to 25; stops when scenarios run out"><Input type="number" min={0} max={2000} value={c.max_ai_cases} onChange={(e) => up({ max_ai_cases: +e.target.value })} /></Field>
+                      <Field label="AI processing" hint="Where local (Ollama) models run. No automatic paid cloud fallback.">
+                        <Select value={c.processing} onChange={(e) => up({ processing: e.target.value })}>
+                          <option value="auto">Auto: GPU when it fits, CPU on GPU out-of-memory</option>
+                          <option value="gpu">GPU only (skip AI steps if the GPU fails)</option>
+                          <option value="cpu">CPU only</option>
+                        </Select></Field>
+                      <Field label="AI request timeout (s)" hint="Blank = provider setting"><Input type="number" min={10} max={1800} value={c.ai_timeout_s} onChange={(e) => up({ ai_timeout_s: e.target.value === "" ? "" : +e.target.value })} /></Field>
                       <div className="pt-6"><Checkbox id="vision" checked={c.vision} onChange={(v) => up({ vision: v })} label="AI visual review of screenshots" description="Needs a vision-capable model; results are labelled AI-suspected." /></div>
                     </div>
                     <Notice>Page content goes to the model as untrusted, redacted data. Credentials are never sent. AI-generated steps are validated and policy-checked.</Notice>
@@ -339,11 +427,24 @@ export default function NewAssessment() {
               <Row k="Checks">{c.categories.filter((x) => x !== "ai_analysis" || c.provider_id).map((x) => CAT_LABEL[x as Cat]).join(", ") || "-"}</Row>
               <Row k="Scope">{scope === "custom" ? `${seeds.length} custom URL(s) + start page` : `Up to ${c.max_pages} page(s), link depth ${c.max_depth}`}</Row>
               <Row k="Devices">{vpLabel || "-"} · {c.browsers.join(", ")}</Row>
-              <Row k="Time limit">{Math.round(c.max_duration_s / 60)} min<Hint text="If the limit is reached the scan stops, keeps what it found, and is marked partial." /></Row>
+              <Row k="Depth">{MODES.find((m) => m.id === scanMode)?.label}</Row>
+              <Row k="Test cases">up to {Number(c.max_cases).toLocaleString()} unique{pre ? ` · up to ${pre.estimate.executions_max.toLocaleString()} executions (${pre.estimate.matrix_per_case} per case)` : ""}</Row>
+              {pre && pre.estimate.audits_max > 0 && <Row k="Audits">up to {pre.estimate.audits_max.toLocaleString()} page × device checks</Row>}
+              <Row k="Time limit">{c.max_duration_s >= 3600 ? `${(c.max_duration_s / 3600).toFixed(1)} h` : `${Math.round(c.max_duration_s / 60)} min`}{c.long_running ? " · long-running" : ""}<Hint text="If the limit is reached the scan stops, keeps what it found, and is marked partial. You can resume it with more time." /></Row>
+              <Row k="Hardware">{pre ? (pre.hardware.gpu.available ? `${pre.hardware.gpu.name} (${Math.round((pre.hardware.gpu.vram_total_mb || 0) / 1024)} GB)` : "No GPU: AI on CPU") : "checking…"}{pre?.ai.model ? ` · ${pre.ai.model} (${pre.ai.processing})` : ""}</Row>
               <Row k="Mode">{c.mode === "read_only" ? "Read-only" : c.mode === "interactive" ? "Interactive (no submissions)" : "Staging"}</Row>
               <Row k="AI">{c.provider_id ? enabledProviders.find((p) => String(p.id) === c.provider_id)?.name || "provider" : "Not used (rule-based)"}</Row>
             </dl>
-            <p className="mt-3 text-xs text-[var(--muted)]">No duration estimate is shown: scan time depends on the website.</p>
+            <p className="mt-3 text-xs text-[var(--muted)]">{pre?.estimate.runtime
+              ? <>Test time could reach about {Math.round(pre.estimate.runtime.execution_upper_s / 60)} min at most ({pre.estimate.runtime.basis}).</>
+              : "No duration estimate yet: there is no measured history for this project, and scan time depends on the website."} {pre?.estimate.note}</p>
+            {pre && (pre.checks.length > 0 || pre.warnings.length > 0) && (
+              <ul className="mt-2 space-y-1 text-xs" aria-label="Preflight checks">
+                {pre.checks.map((ch) => <li key={ch.label} className="flex gap-1.5">{ch.ok ? <span className="text-emerald-600" aria-hidden>✓</span> : <span className="text-amber-600" aria-hidden>!</span>}
+                  <span><b>{ch.label}</b> <span className="sr-only">{ch.ok ? "passed" : "needs attention"}</span>: {ch.detail}</span></li>)}
+                {pre.warnings.map((w) => <li key={w} className="text-amber-700 dark:text-amber-400">! {w}</li>)}
+              </ul>
+            )}
             <div className="mt-4 space-y-3 border-t border-[var(--border)] pt-4">
               {problems.length > 0 && <ul className="space-y-1 text-xs text-amber-700 dark:text-amber-400">{problems.map((p) => <li key={p}>• {p}</li>)}</ul>}
               <Checkbox id="confirm" checked={confirm} onChange={setConfirm}
